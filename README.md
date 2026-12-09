@@ -74,6 +74,9 @@ API Key、登录状态、课程、任务、题库和语音缓存保存在 **`u-s
 | 情况 | 处理方法 |
 | --- | --- |
 | 双击后没有工作台 | 确认完整解压并安装 Edge / Chrome，查看 `u-study/.runtime/server-error.log` 和 `server.log`。 |
+| 启动器提示 LOCAL_ACCESS_MISSING / LOCAL_ACCESS_INSTANCE | 端口上可能仍有其他解压目录的 U Study 后台。请回原目录安全退出；找不到原目录时，保存工作后重启电脑，再从完整解压的固定目录启动。不要删除 .runtime。 |
+| 启动器提示 LOCAL_ACCESS_DPAPI | 使用启动后台的同一 Windows 账号，检查 Windows 密钥保护是否可用；如果仍失败，请反馈错误码和 server-error.log（不要发送凭据文件）。 |
+| Windows 提示无法验证发布者 | CMD 文件未签名；仅在确认来源可信、核对发布页 SHA-256 后运行完整解压的文件。不需要关闭系统安全保护。 |
 | 浏览器连接不上或提示本地访问未授权 | 双击「一键启动.cmd」打开工作台。后台重启后，旧页面需要从启动器重新打开。 |
 | 源码包提示没有 Node.js | 改用 Releases 的便携版；源码运行需要 Node.js 20.19+。 |
 | 登录后看不到课程 | 确认登录的是程序专用窗口，回到工作台重新同步课程。 |

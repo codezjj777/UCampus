@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir, open } from 'node:fs/promises';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openDashboard } from './server.mjs';
@@ -31,7 +32,7 @@ async function waitForStatus(expected,timeout=20000){
   do{
     const status=await serviceStatus();
     if(status===expected)return;
-    if(status==='occupied')throw new Error(`${port} 端口被其他程序占用，请设置 PORT 后重试。`);
+    if(status==='occupied')throw new Error(`${port} 端口被其他程序占用。请关闭冲突程序，或在同一个终端设置 PORT 后启动和停止 U Study。`);
     await delay(250);
   }while(Date.now()<deadline);
   throw new Error(expected==='running'?`服务启动超时，请查看 ${path.join(runtime,'server-error.log')}`:'服务仍在关闭中，请稍后重试。');
@@ -57,6 +58,10 @@ function requestShutdown(token){
 
 export async function main(args=process.argv.slice(2),{startService=startBackground,readAccess=readLocalAccess}={}){
   assertRuntime();
+  if(process.platform==='win32'){
+    const relative=path.relative(os.tmpdir(),root);
+    if(!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative)&&relative.split(path.sep).some(part=>/\.zip(?:\.|$)/i.test(part)))throw Object.assign(new Error('不能从 ZIP 临时解压目录运行 U Study。请右键压缩包选择「全部解压缩」，然后从固定目录重新启动。'),{code:'ZIP_TEMP_DIRECTORY'});
+  }
   if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('PORT 必须是 1024 到 65535 之间的端口。');
   const accessFor=(info,allowLegacy=false)=>{
     if(info.localAuth===LOCAL_AUTH)return readAccess(runtime,port,info.instanceId);
@@ -64,7 +69,7 @@ export async function main(args=process.argv.slice(2),{startService=startBackgro
     throw new Error('后台的本地访问协议与启动器不兼容，请停止后台后重新启动。');
   };
   const service=await serviceInfo();let status=service.status;
-  if(status==='occupied')throw new Error(`${port} 端口被其他程序占用，请设置 PORT 后重试。`);
+  if(status==='occupied')throw new Error(`${port} 端口被其他程序占用。请关闭冲突程序，或在同一个终端设置 PORT 后启动和停止 U Study。`);
   if(args.includes('--stop')){
     if(status==='stopped'){console.log('U Study 已停止。');return;}
     if(status!=='running')throw new Error('服务暂时没有响应，无法确认安全关闭。请查看 .runtime 中的日志。');

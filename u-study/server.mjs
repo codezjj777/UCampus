@@ -16,7 +16,7 @@ import {assertRuntime,APP_VERSION,APP_INFO,sourceBuildId} from './runtime-check.
 import {StudyTimeController} from './study-time.mjs';
 import {handleStudyTimeRequest} from './study-time-http.mjs';
 import {sharedStudyTimeBrowserAccess} from './study-time-browser.mjs';
-import {LOCAL_AUTH,createAccessToken,dashboardURL,hasLocalAccess,publishLocalAccess} from './local-access.mjs';
+import {LOCAL_AUTH,createAccessToken,dashboardURL,hasLocalAccess,publishLocalAccess,readLocalAccess} from './local-access.mjs';
 export {validateSettings} from './settings.mjs';
 
 const ROOT=path.dirname(fileURLToPath(import.meta.url));
@@ -230,6 +230,8 @@ export async function main(){
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
     await store.load();
     await publishLocalAccess(store.directory,port,store.instanceId,accessToken);
+    // Do not advertise a ready service until its credential can actually be read back.
+    if(await readLocalAccess(store.directory,port,store.instanceId)!==accessToken)throw new Error('本地凭据回读校验失败。');
     ready=true;
   }catch(error){await server.shutdown().catch(()=>{});throw error;}
   const url=`http://127.0.0.1:${port}`;console.log(`U Study v${APP_VERSION} 已启动：${url}\n代码标识：${BUILD_ID.slice(0,12)}\n无需浏览器扩展。双击「停止 U Study.cmd」可关闭后台服务。`);

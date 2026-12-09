@@ -45,3 +45,5 @@ await import('./robustness.test.mjs');
 await import('./runtime.test.mjs');
 await import('./workspace-start.test.mjs');
 await import('./page-lifecycle.test.mjs');
+
+await import('./local-access.test.mjs');

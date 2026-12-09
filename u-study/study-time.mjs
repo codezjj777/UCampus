@@ -141,7 +141,7 @@ export class StudyTimeController {
         this.creditNote(task, '平台时长核对暂缓，答题或课程读取结束后会重试。', true);
         return null;
       }
-      const temporaryReadFailure = /未读到「综合成绩|暂时没有响应|超时|网络/.test(error.message || '');
+      const temporaryReadFailure = error.retryable === true || /未读到「综合成绩|暂时没有响应|超时|网络/.test(error.message || '');
       if (required && (initial || (error.code === 'STUDY_TIME_REVIEW' && !temporaryReadFailure) || ++this.gradeFailures >= 3)) {
         this.creditNote(task, '综合成绩时长尚未核对成功，请处理原因后点击「继续学习」。');
         throw new Error(`当前页面未提供可核对的已学时长，综合成绩核对未完成：${error.message || '暂时无法读取'}。请核对后点击「继续学习」。`);

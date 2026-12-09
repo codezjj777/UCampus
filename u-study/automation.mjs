@@ -19,7 +19,7 @@ import {ROLEPLAY_HANDLER,isRoleplayEntry} from './roleplay.mjs';
 import {captureCorrectionAttempt,analyzeCorrectionHistory,correctionPromptFor,protectCorrectionAnswer} from './correction-history.mjs';
 import {VideoFrames,mountVideoFramesFromDOM} from './video-frames.mjs';
 import * as UStudy from './shared/core.mjs';
-import { QUESTION_CONTROLS_HANDLER, collectQuestionsFromDOM, readExerciseNavigationFromDOM, readLearningStateFromDOM, findActionInDOM } from './platform-dom.mjs';
+import { currentPlatformDOM, QUESTION_CONTROLS_HANDLER, collectQuestionsFromDOM, readExerciseNavigationFromDOM, readLearningStateFromDOM, findActionInDOM } from './platform-dom.mjs';
 import { requiredQueue, summarizeDirectory } from './course-directory.mjs';
 
 // Reload only the local directory reader when its source changes, so adapting
@@ -46,15 +46,6 @@ async function currentAudioReader(){
   const version=String((await stat(audioReaderURL)).mtimeMs);
   if(version!==audioReaderVersion){audioReader=(await import(`${audioReaderURL.href}?v=${version}`)).readAudioViewFromDOM;audioReaderVersion=version;}
   return audioReader;
-}
-// Read-only platform markup can change independently of the task controller.
-// Refresh course and lesson parsers without restarting the logged-in session.
-const completionReaderURL=new URL('./platform-dom.mjs',import.meta.url);
-let completionReaderVersion='',completionReaders;
-async function currentCompletionReaders(){
-  const version=String((await stat(completionReaderURL)).mtimeMs);
-  if(version!==completionReaderVersion){const module=await import(`${completionReaderURL.href}?completion=${version}`);completionReaders={feedback:module.readExerciseFeedbackFromDOM,action:module.findActionInDOM,state:module.readLearningStateFromDOM,notice:module.readStudyNoticesFromDOM,courses:module.collectCoursesFromDOM};completionReaderVersion=version;}
-  return completionReaders;
 }
 
 const oralHandlerURL=new URL('./oral-activity.mjs',import.meta.url);
@@ -160,7 +151,7 @@ export class Automation {
     const found=[],entries=[];let countHint=0,login=false,nextFrame=null;
     for(const frame of page.frames()){
       if(!isPlatform(frame.url()))continue;
-      try{const snapshot=await frame.evaluate((await currentCompletionReaders()).courses,{pageIndex});found.push(...snapshot.courses);entries.push(...(snapshot.entries||[]).map(entry=>({...entry,frame})));countHint=Math.max(countHint,snapshot.countHint);login ||= snapshot.login;if(snapshot.hasNext)nextFrame=frame;}catch(error){if(page.isClosed())throw new Error('登录窗口已关闭。');}
+      try{const snapshot=await frame.evaluate((await currentPlatformDOM()).collectCoursesFromDOM,{pageIndex});found.push(...snapshot.courses);entries.push(...(snapshot.entries||[]).map(entry=>({...entry,frame})));countHint=Math.max(countHint,snapshot.countHint);login ||= snapshot.login;if(snapshot.hasNext)nextFrame=frame;}catch(error){if(page.isClosed())throw new Error('登录窗口已关闭。');}
     }
     return {courses:found,entries,countHint,login,nextFrame};
   }
@@ -733,7 +724,7 @@ export class Automation {
         if(!snapshot)throw new Error('本页没有支持识别的题目。');
         if(snapshot.summaryFeedback){
           const {frame,pageURL,frameURL,navigationKey,...feedback}=snapshot.summaryFeedback;
-          const action=frame?await frame.evaluate((await currentCompletionReaders()).action,{kind:'finish',includeDiagnostics:true}):null;
+          const action=frame?await frame.evaluate((await currentPlatformDOM()).findActionInDOM,{kind:'finish',includeDiagnostics:true}):null;
           let sameEntry=false;try{sameEntry=UStudy.normalize(JSON.parse(navigationKey)[2])===UStudy.normalize(entryTitle(task));}catch{}
           return {ready:true,kind:'submission-summary',written:false,submitted:false,continued:false,media:[],questions:[],feedback,completionReady:submittedSummary(feedback),continueReady:!!(submittedSummary(feedback)&&sameEntry&&action?.selector),logs:task.logs.map(log=>log.message)};
         }
@@ -812,14 +803,14 @@ export class Automation {
     },{timeoutMs:600000,...options});
   }
   async action(frame,kind,selector='',options={}){
-    const readers=await currentCompletionReaders();
-    return (await currentLessonActions()).performLessonAction(this,frame,kind,selector,{...options,readAction:kind==='notice'?readers.notice:readers.action});
+    const {readStudyNoticesFromDOM,findActionInDOM}=await currentPlatformDOM();
+    return (await currentLessonActions()).performLessonAction(this,frame,kind,selector,{...options,readAction:kind==='notice'?readStudyNoticesFromDOM:findActionInDOM});
   }
   async readExerciseFeedback(page){
     if(page.isClosed())throw new Error('课程窗口已关闭。');
-    const reader=(await currentCompletionReaders()).feedback;
+    const {readExerciseFeedbackFromDOM}=await currentPlatformDOM();
     for(const frame of await this.activeFrames(page)){
-      const feedback=await frame.evaluate(reader).catch(()=>null);
+      const feedback=await frame.evaluate(readExerciseFeedbackFromDOM).catch(()=>null);
       if(feedback?.summary){const navigation=await frame.evaluate(readExerciseNavigationFromDOM).catch(()=>null);return {...feedback,frame,pageURL:page.url(),frameURL:frame.url(),navigationKey:navigation?.key||''};}
     }
     return {summary:false,failed:false};
@@ -846,15 +837,15 @@ export class Automation {
     if(page.isClosed?.())throw new Error('课程窗口已关闭。');
     const state={loading:false,directory:false,networkIssue:false,login:false,studyNotice:false,contentReady:false};
     for(const frame of await this.activeFrames(page)){
-      const readers=await currentCompletionReaders(),notice=await frame.evaluate(readers.notice).catch(()=>null);
-      const current=await frame.evaluate(readers.state,notice?{notice:notice.present===true}:{}).catch(()=>null);
+      const readers=await currentPlatformDOM(),notice=await frame.evaluate(readers.readStudyNoticesFromDOM).catch(()=>null);
+      const current=await frame.evaluate(readers.readLearningStateFromDOM,notice?{notice:notice.present===true}:{}).catch(()=>null);
       if(current)for(const key of Object.keys(state))state[key] ||= current[key]===true;
     }
     return state;
   }
   async studyNoticeReports(page){
     const reports=[];for(const [index,frame] of (await this.activeFrames(page)).entries()){
-      const report=await frame.evaluate((await currentCompletionReaders()).notice,{includeDiagnostics:true});reports.push({frame,index,...report});
+      const report=await frame.evaluate((await currentPlatformDOM()).readStudyNoticesFromDOM,{includeDiagnostics:true});reports.push({frame,index,...report});
     }return reports;
   }
   async inspectCurrentLesson({taskId}){

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { studyText, parseStudyDuration } from './study-time-dom.mjs';
+import { studyTimePageAddress } from './study-time-browser.mjs';
 
 const review = message => Object.assign(new Error(message), { code: 'STUDY_TIME_REVIEW' });
 const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
@@ -126,16 +127,23 @@ export async function readStudyTimeGrades(browser, course, signal) {
     try {
       const context = await browser.ensure(); combined?.throwIfAborted();
       let page = await browser.newStudyPage(context);
-      await browser.navigate(page, course.url, combined);
-      if (course.entry) {
-        for (let index = 0; index < course.entry.pageIndex; index++) {
-          const report = await browser.courseList(page, null, combined);
-          if (!report.nextSelector) throw review('没有找到该学期的课程分页，请重新同步课程。');
-          combined?.throwIfAborted(); await report.frame.locator(report.nextSelector).click({ noWaitAfter: true });
-          await browser.courseList(page, null, combined, { previous: report.fingerprint });
+      let activityCourseURL = browser.activityCourseURL?.(course.id);
+      if (activityCourseURL) {
+        await browser.navigate(page, activityCourseURL, combined);
+        if (studyTimePageAddress(page.url()) !== activityCourseURL) activityCourseURL = '';
+      }
+      if (!activityCourseURL) {
+        await browser.navigate(page, course.url, combined);
+        if (course.entry) {
+          for (let index = 0; index < course.entry.pageIndex; index++) {
+            const report = await browser.courseList(page, null, combined);
+            if (!report.nextSelector) throw review('没有找到该学期的课程分页，请重新同步课程。');
+            combined?.throwIfAborted(); await report.frame.locator(report.nextSelector).click({ noWaitAfter: true });
+            await browser.courseList(page, null, combined, { previous: report.fingerprint });
+          }
+          const report = await browser.courseList(page, course, combined);
+          page = await browser.clickNavigation(page, report.frame, report.entry.selector, combined);
         }
-        const report = await browser.courseList(page, course, combined);
-        page = await browser.clickNavigation(page, report.frame, report.entry.selector, combined);
       }
       const deadline = Date.now() + 25000; let clickedTab = false, clickedDetail = false, summaryValue = null, stable = '';
       do {
@@ -144,6 +152,7 @@ export async function readStudyTimeGrades(browser, course, signal) {
         await browser.clearIdleNotice?.(page, combined);
         const reports = await browser.readFrames(page, readStudyTimeGradesFromDOM, combined);
         if (reports.some(report => report.login)) throw review('登录已失效，请在当前 U校园窗口登录后刷新学习时长。');
+        if (activityCourseURL && studyTimePageAddress(page.url()) !== activityCourseURL) throw review('综合成绩已跳转到其他页面，请核对所选课程。');
         if (reports.some(report => report.ambiguous)) throw review('综合成绩中存在多组时长明细，请人工核对后重试。');
         const detail = reports.find(report => report.detailOpen && !report.loading && report.books.length);
         if (detail) {

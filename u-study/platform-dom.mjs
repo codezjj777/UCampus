@@ -1,4 +1,18 @@
-// These functions run inside the application's own login window.
+import { stat } from 'node:fs/promises';
+
+// Share the latest adapters across reads in an already open login session.
+const platformDOMURL = new URL('./platform-dom.mjs', import.meta.url);
+let readerVersion, readers;
+export async function currentPlatformDOM() {
+  const version = (await stat(platformDOMURL)).mtimeMs;
+  if (version !== readerVersion) {
+    readers = await import(platformDOMURL.href + '?v=' + version);
+    readerVersion = version;
+  }
+  return readers;
+}
+
+// The DOM adapters run inside the application's own login window.
 // They use only the visible course/quiz DOM and never call undocumented APIs.
 export function collectCoursesFromDOM({ pageIndex = 0 } = {}) {
   // Carousel slides can be aria-hidden/inert while their book metadata is
@@ -26,17 +40,36 @@ export function collectCoursesFromDOM({ pageIndex = 0 } = {}) {
   };
   const normalize = x => clean(x).normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g,'').toLocaleLowerCase();
   const groupKey = group => JSON.stringify([group.name,group.className,group.period].map(normalize));
+  const legacyPeriod = /\d{4}[/-]\d{1,2}[/-]\d{1,2}\s*[-~～至]\s*\d{4}[/-]\d{1,2}[/-]\d{1,2}/;
+  const dateParts = '(\\d{4})\\s*[-/.年]\\s*(\\d{1,2})\\s*[-/.月]\\s*(\\d{1,2})(?:\\s*日)?';
+  const alternatePeriod = new RegExp(dateParts + '\\s*[-~至到–—−]\\s*' + dateParts);
+  const readPeriod = value => {
+    const existing = value.match(legacyPeriod);
+    if (existing) return existing[0].replace(/\s+/g,'');
+    const dates = value.normalize('NFKC').match(alternatePeriod);
+    if (!dates) return '';
+    const format = (year,month,day) => [year,month.padStart(2,'0'),day.padStart(2,'0')].join('/');
+    return format(...dates.slice(1,4)) + '-' + format(...dates.slice(4,7));
+  };
+  const readGroup = value => {
+    const text = clean(value).replace(/[\u200b-\u200d\ufeff]/g,'');
+    const labels = [...text.matchAll(/(课程名称|班级名称|[记计]分周期|在学教程)(?:\s*[:：]\s*|\s+)/g)];
+    // A wrapper containing several teaching groups cannot identify a card.
+    if (labels.filter(label=>label[1]!=='在学教程').length!==3) return null;
+    const fields = Object.fromEntries(labels.map((label,index)=>[
+      label[1],clean(text.slice(label.index+label[0].length,labels[index+1]?.index))
+    ]));
+    const name = fields.课程名称?.slice(0,200), className = fields.班级名称?.slice(0,200);
+    const period = readPeriod(fields.记分周期 || fields.计分周期 || '');
+    return name && className && period ? {name,className,period} : null;
+  };
   const groupCache = new WeakMap();
   const findGroup = el => {
     for(let parent=el.parentElement;parent&&parent!==document.body;parent=parent.parentElement){
       if(!groupCache.has(parent)){
-        const text=clean(parent.innerText||parent.textContent);let group=null;
-        if((text.match(/课程名称\s*[：:]/g)||[]).length===1&&/班级名称\s*[：:]/.test(text)&&/记分周期\s*[：:]/.test(text)){
-          const field=label=>clean(text.match(new RegExp(label+'\\s*[：:]\\s*(.*?)(?=\\s*(?:课程名称|班级名称|记分周期|在学教程)\\s*[：:]|$)'))?.[1]);
-          const name=field('课程名称').slice(0,200),className=field('班级名称').slice(0,200);
-          const period=field('记分周期').match(/\d{4}[\/-]\d{1,2}[\/-]\d{1,2}\s*[-~～至]\s*\d{4}[\/-]\d{1,2}[\/-]\d{1,2}/)?.[0]?.replace(/\s+/g,'');
-          if(name&&className&&period)group={name,className,period};
-        }
+        // Read the rendered label and value even when adjacent inline elements
+        // have no intervening text node or use CSS for the colon.
+        const group=readGroup(parent.innerText||parent.textContent)||readGroup(visibleText(parent));
         groupCache.set(parent,group);
       }
       const group=groupCache.get(parent);if(group)return group;
@@ -59,12 +92,12 @@ export function collectCoursesFromDOM({ pageIndex = 0 } = {}) {
     const direct=link&&allowed(link.getAttribute('href'));
     const url=group?allowed(location.href):direct||allowed(location.href);if(!url)continue;
     const text=clean(visibleText(el));
-    const idData=el.getAttribute('data-course-id')||el.getAttribute('data-courseid');
-    const baseId=idData?'course-'+idData:direct?'url-'+direct:'title-'+title;
-    const id=group?`group:${groupKey(group)}|book:${normalize(title)}|${(idData||'').slice(0,200)}`:baseId.slice(0,1200);
+    const sourceId=el.getAttribute('data-course-id')||el.getAttribute('data-courseid')||'';
+    const baseId=sourceId?'course-'+sourceId:direct?'url-'+direct:'title-'+title;
+    const id=group?`group:${groupKey(group)}|book:${normalize(title)}|${sourceId.slice(0,200)}`:baseId.slice(0,1200);
     const target=visible(titleEl)?titleEl:el;
     const marker=String(entries.length);target.setAttribute('data-ustudy-course-entry',marker);
-    entries.push({id,title,...(group?{group}:{}),selector:`[data-ustudy-course-entry="${marker}"]`});
+    entries.push({id,title,sourceId,...(group?{group}:{}),selector:`[data-ustudy-course-entry="${marker}"]`});
     if(seen.has(id))continue;seen.add(id);
     const subtitle=clean(el.querySelector('[class*="teacher"],[class*="subtitle"],[class*="description"],[class*="school"]')?.textContent);
     const progress=readProgress(el);
@@ -74,10 +107,11 @@ export function collectCoursesFromDOM({ pageIndex = 0 } = {}) {
   const body=document.body?.innerText||'';
   const countHint=output.some(course=>course.group)?0:Number(body.match(/共\s*(\d+)\s*(?:门(?:课程)?|个课程)/)?.[1]||0);
   const login=[...document.querySelectorAll('input[type=password]')].some(visible)||/登录|login|sso/i.test(location.pathname)&&output.length===0;
+  document.querySelectorAll('[data-ustudy-next-courses]').forEach(el=>el.removeAttribute('data-ustudy-next-courses'));
   const pagination=[...document.querySelectorAll('[class*="pagination"] button,[class*="pagination"] a,[class*="pagination"] li,[class*="Pagination"] button,[class*="pagination-next"],[aria-label="Next Page"],[aria-label="下一页"]')];
-  const next=pagination.find(el=>visible(el)&&!el.matches(':disabled,[aria-disabled="true"],[class*="disabled"]')&&(/下一页|next/i.test(el.getAttribute('aria-label')||el.textContent)||/pagination-next/.test(el.className)));
+  const next=pagination.find(el=>visible(el)&&!el.matches(':disabled,[aria-disabled="true"],[class*="disabled"]')&&/下一页|next/i.test([el.getAttribute('aria-label'),el.textContent,el.className].join(' ')));
   if(next)next.setAttribute('data-ustudy-next-courses','true');
-  return {courses:output,entries,countHint,login,hasNext:!!next};
+  return {courses:output,entries,countHint,login,hasNext:!!next,nextSelector:next?'[data-ustudy-next-courses="true"]':null};
 }
 
 /** The active task tab identifies a directory leaf; the progress bar is only a hint. */

@@ -16,8 +16,18 @@ const group = { name: '大学英语（三）B班', className: '离线学习测�
 const titles = ['视听说教程2', '视听说教程3', '综合教程2', '综合教程3'].map(title => `新标准大学英语（第三版）${title}`);
 const courses = titles.map((title, index) => ({ id: `course-book${index}`, title, url: STUDY_TIME_HOME, group, entry: { title, pageIndex: 0 }, status: 'completed', progress: 100, source: 'platform' }));
 const prior = { ...courses[0], id: 'course-old', group: { ...group, period: '2026/02/27-2026/08/27' } };
-const baseURL = 'https://ucloud.unipus.cn', resourceURL = `${baseURL}/app/cmgt/resource-detail/grade-current`;
-const management = `<!doctype html><meta charset="utf-8"><section><p>课程名称：${group.name}</p><p>班级名称：${group.className}</p><p>记分周期：${group.period}</p><p>在学教程：4</p>${courses.map((course, index) => `<article class="course-card" data-course-id="book${index}"><h3 onclick="window.open('${resourceURL}')">${course.title}</h3></article>`).join('')}</section>`;
+const baseURL = 'https://ucloud.unipus.cn', resourceURL = `${baseURL}/app/cmgt/resource-detail/200000001`;
+const olderTerm = `<!doctype html><meta charset="utf-8">
+  <section>
+    <p>课程名称：${group.name} 班级名称：${group.className} 记分周期：${prior.group.period}</p>
+    <article class="course-card" data-course-id="book0"><h3 onclick="window.open('${baseURL}/fixture/previous-course')">${prior.title}</h3></article>
+  </section>`;
+const management = `${olderTerm}
+  <section>
+    <header><dl><dt>课程名称</dt><dd>${group.name}</dd><dt>班级名称</dt><dd>${group.className}</dd><dt>计分周期</dt><dd>2026.08.03 — 2027.02.03</dd></dl></header>
+    <p>在学教程：4</p>
+    ${courses.map((course, index) => `<article class="course-card" data-course-id="book${index}"><h3 onclick="window.open('${resourceURL}')">${course.title}</h3></article>`).join('')}
+  </section>`;
 let additionalSeconds = 0;
 const clock = seconds => [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(value => String(value).padStart(2, '0')).join(':');
 const bookRows = () => titles.map((title, index) => `<tr><td><span title="${title}" style="display:inline-block;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${title}</span></td><td>${clock([12257 + additionalSeconds, 9978, 28504, 2880][index])}</td><td>${[22.6, 27.7, 52.7, 8][index]}</td><td>${[30, 20, 30, 20][index]}%</td></tr>`).join('');
@@ -34,6 +44,7 @@ test('semester study-time progress in the existing window', { timeout: 180000 },
   const directory = await mkdtemp(path.join(cache, 'study-grades-browser-'));
   const store = await new Store(path.join(directory, 'answer-store'), { env: {} }).load(); store.data.courses = [...courses, prior]; store.connected = true;
   let context, uiContext, original, answer, lesson, dashboard, mode = 'normal', answerBusy = true, launches = 0, wall = Date.parse('2026-11-01T14:00:00Z');
+  let currentTermVisible = true, courseListReads = 0, redirectNextResource = false;
   const hits = [], errors = [], originalCalls = [];
   const automation = { context: null, store, pages: { records: new Map() }, taskPages: new Map(), busy: () => answerBusy,
     ensureBrowser: async () => {
@@ -42,7 +53,14 @@ test('semester study-time progress in the existing window', { timeout: 180000 },
       automation.context = context;
       await context.route('**/*', route => {
         const url = route.request().url();
-        if (url === STUDY_TIME_HOME) return route.fulfill({ contentType: 'text/html', body: management });
+        if (url === STUDY_TIME_HOME) {
+          courseListReads++;
+          return route.fulfill({ contentType: 'text/html', body: currentTermVisible ? management : olderTerm });
+        }
+        if (url === resourceURL && redirectNextResource) {
+          redirectNextResource = false;
+          return route.fulfill({ status: 302, headers: { location: baseURL + '/fixture/previous-course' } });
+        }
         if (url === resourceURL) return route.fulfill({ contentType: 'text/html', body: gradeHTML(mode) });
         if (url === baseURL + '/fixture/lesson') return route.fulfill({ contentType: 'text/html', body: learningHTML });
         if (url.startsWith(baseURL + '/fixture/')) { hits.push(new URL(url).pathname); return route.fulfill({ body: 'ok' }); }
@@ -105,7 +123,7 @@ test('semester study-time progress in the existing window', { timeout: 180000 },
     await page.evaluate(() => { document.querySelector('[role="dialog"]').removeAttribute('role'); });
     const custom = await page.evaluate(readStudyTimeGradesFromDOM); assert.equal(custom.books.length, 4); assert.equal(normalizeStudyTimeGrades(courses[0], custom).totalSeconds, 53619); await page.close();
   });
-  await t.test('a platform goal runs on Learning objectives without inline time and uses fresh grades to finish', async () => {
+  await t.test('a platform goal reads fresh grades from its verified course even when the course list only shows the prior term', async () => {
     mode = 'normal';
     const catalog = await learning.loadCatalog({ courseId: courses[0].id });
     const started = await learning.start({ courseId: courses[0].id, unitId: catalog.unitId, entryKey: catalog.entries[0].key, mode: 'platform-add', targetMinutes: 1, keepAlive: true });
@@ -117,7 +135,14 @@ test('semester study-time progress in the existing window', { timeout: 180000 },
     await dashboard.locator('#study-time-status').filter({ hasText: /^学习中$/ }).waitFor();
     assert.match(await dashboard.locator('#study-time-credit-note').innerText(), /综合成绩.*本教材必修时长/);
     await dashboard.screenshot({ path: path.join(cache, 'study-time-credit-view.png'), fullPage: true, animations: 'disabled' });
-    additionalSeconds = 67; wall += 120000; await learning.tick(); await learning.gradeCheckPending;
+    const listReadsBeforeRefresh = courseListReads;
+    currentTermVisible = false;
+    try {
+      additionalSeconds = 67; wall += 120000; await learning.tick(); await learning.gradeCheckPending;
+    } finally {
+      currentTermVisible = true;
+    }
+    assert.equal(courseListReads, listReadsBeforeRefresh);
     assert.equal(task.status, 'completed'); assert.equal(task.platformSeconds, 12324); assert.equal(activeLesson.isClosed(), true);
     await dashboard.locator('#study-time-status').filter({ hasText: /^已完成$/ }).waitFor();
     assert.equal(await dashboard.locator('#study-time-platform').innerText(), '00:01:07');
@@ -135,10 +160,13 @@ test('semester study-time progress in the existing window', { timeout: 180000 },
     assert.equal(task.creditSource, 'grades');
     await dashboard.locator('#study-time-platform').filter({ hasText: /^00:00:00$/ }).waitFor();
 
+    const listReadsBeforeRedirect = courseListReads;
+    redirectNextResource = true;
     additionalSeconds = 98;
     wall += 120000;
     await learning.tick();
     await learning.gradeCheckPending;
+    assert.equal(courseListReads, listReadsBeforeRedirect + 1);
     await dashboard.locator('#study-time-platform').filter({ hasText: /^00:01:38$/ }).waitFor();
     assert.equal(task.status, 'running');
     assert.equal(activeLesson.isClosed(), false);

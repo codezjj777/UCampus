@@ -313,6 +313,31 @@ test('a grade task keeps its scope if the page later exposes unrelated unit stat
   assert.equal(task.status, 'running'); assert.equal(task.platformSeconds, 110); assert.equal(task.creditKey, key);
 });
 
+test('temporary course lookup misses retry without changing the confirmed baseline', async t => {
+  let missing = false, seconds = 100;
+  const f = await fixture(t, { readGrades: async () => {
+    if (missing) throw Object.assign(new Error('U校园窗口未找到所选课程。'), { code: 'STUDY_TIME_REVIEW', retryable: true });
+    return grades(seconds);
+  }, gradePollMs: 5000 });
+  const task = await f.start({ mode: 'platform-add', targetMinutes: 60 });
+  missing = true;
+  await f.advance(5000);
+  await f.advance(5000);
+  assert.equal(task.status, 'running');
+  assert.equal(task.platformSeconds, 100);
+
+  missing = false; seconds = 112;
+  await f.advance(5000);
+  assert.equal(task.platformSeconds, 112);
+  assert.equal(task.baselineSeconds, 100);
+
+  missing = true;
+  for (let attempt = 0; attempt < 3; attempt++) await f.advance(5000);
+  assert.equal(task.status, 'review');
+  assert.equal(task.platformSeconds, 112);
+  assert.equal(task.baselineSeconds, 100);
+});
+
 test('failed initial grade verification does not turn an old cache into a baseline', async t => {
   const f = await fixture(t, { readGrades: async () => { throw new Error('成绩尚未发布'); } });
   await f.controller.progressStorage.put(grades(99999));

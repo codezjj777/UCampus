@@ -12,6 +12,24 @@ function read(cards){
 }
 const card=(id,content)=>`<article class="course-card" data-course-id="${id}"><h3>教程 ${id}</h3>${content}</article>`;
 
+test('same-name textbooks keep their identity when the labels and dates render differently',()=>{
+  const title='新一代大学英语（基础篇）视听说思政数字课程2';
+  const sections=[
+    ['2026/08/30-2026/12/27','2026.08.30 — 2026.12.27',0],
+    ['2026/02/23-2026/06/28','2026年2月23日 至 2026年6月28日',100]
+  ];
+  const book=progress=>`<div class="course-card"><h3>${title}</h3><p>学习进度：${progress}%</p></div>`;
+  const saved=read(sections.map(([period,,progress])=>`
+    <section><p>课程名称：大学英语 班级名称：A 班 记分周期：${period}</p>${book(progress)}</section>`).join(''));
+  const courses=read(sections.slice().reverse().map(([,display,progress])=>`
+    <section>
+      <header><dl><dt>课程名称</dt><dd>大学英语</dd><dt>班级名称</dt><dd>A 班</dd><dt>计分周期</dt><dd>${display}</dd></dl></header>
+      ${book(progress)}
+    </section>`).join(''));
+  assert.deepEqual(courses.map(course=>course.id),saved.map(course=>course.id).reverse());
+  assert.deepEqual(courses.map(course=>[course.group.period,course.progress]),sections.map(([period,,progress])=>[period,progress]).reverse());
+});
+
 test('whole-book completed task counts yield 100 percent even when a check icon replaces percentage text',()=>{
   const courses=read(card('two','<p>已学任务：<span>94</span>/<span>94</span></p><p>学习进度：<svg aria-label="完成"></svg></p>')+card('three','<p>已学任务：55/55</p><p>学习进度：✅</p>'));
   assert.deepEqual(courses.map(c=>[c.progress,c.status]),[[100,'completed'],[100,'completed']]);

@@ -127,34 +127,6 @@ export function readStudyTimePageFromDOM({ noticeOnly = false, exactIdleOnly = f
     issue: login ? '请在学习窗口完成登录。' : networkIssue ? '学习页面提示网络异常。' : controls.length ? '当前页面包含作答控件，请选择学习目标等阅读页面。' : !ready ? '学习内容尚未就绪，请在学习窗口核对页面。' : '' };
 }
 
-export function collectStudyTimeCoursesFromDOM() {
-  const visible = el => { if (!el?.getClientRects().length) return false; for (let node = el; node; node = node.parentElement) { const css = getComputedStyle(node); if (node.hidden || css.display === 'none' || css.visibility === 'hidden') return false; } return true; };
-  const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
-  let tiles = [...document.querySelectorAll('[data-course-id],[data-courseid],[class*="course-card"],[class*="courseCard"],[class*="course-item"],[class*="courseItem"],[class*="course-box"],[class*="courseBox"],[class*="course-list"]>li,[class*="courseList"]>li')].filter(visible);
-  tiles = tiles.filter(el => !tiles.some(child => child !== el && el.contains(child)));
-  if (!tiles.length) tiles = [...document.querySelectorAll('a[href]')].filter(el => visible(el) && /course|learning|study|rsrc/i.test(el.getAttribute('href')) && !/course-management|javascript:|^#$/i.test(el.getAttribute('href')));
-  document.querySelectorAll('[data-study-time-course],[data-study-time-next]').forEach(el => { el.removeAttribute('data-study-time-course'); el.removeAttribute('data-study-time-next'); });
-  const entries = tiles.map((el, index) => {
-    const titleEl = el.querySelector('[class*="course-name"],[class*="courseName"],[class*="course-title"],[class*="courseTitle"],h2,h3,h4,[title]');
-    const title = clean(titleEl?.getAttribute('title') || titleEl?.textContent || el.getAttribute('title') || el.querySelector('img')?.alt || el.textContent);
-    let group = null;
-    for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
-      const text = clean(parent.innerText || parent.textContent);
-      if ((text.match(/课程名称\s*[:：]/g) || []).length !== 1 || !/班级名称\s*[:：]/.test(text) || !/记分周期\s*[:：]/.test(text)) continue;
-      const field = label => clean(text.match(new RegExp(label + '\\s*[:：]\\s*(.*?)(?=\\s*(?:课程名称|班级名称|记分周期|在学教程)\\s*[:：]|$)'))?.[1]);
-      const period = field('记分周期').match(/\d{4}[\/-]\d{1,2}[\/-]\d{1,2}\s*[-~～至]\s*\d{4}[\/-]\d{1,2}[\/-]\d{1,2}/)?.[0]?.replace(/\s+/g, '');
-      if (period) group = { name: field('课程名称'), className: field('班级名称'), period };
-      break;
-    }
-    const target = visible(titleEl) ? titleEl : el;
-    target.setAttribute('data-study-time-course', String(index));
-    return { title, group, sourceId: el.getAttribute('data-course-id') || el.getAttribute('data-courseid') || '', selector: `[data-study-time-course="${index}"]` };
-  }).filter(entry => entry.title);
-  const next = [...document.querySelectorAll('[class*="pagination"] button,[class*="pagination"] a,[class*="pagination"] li,[class*="Pagination"] button,[class*="pagination-next"],[aria-label="Next Page"],[aria-label="下一页"]')].find(el => visible(el) && !el.matches(':disabled,[aria-disabled="true"],[class*="disabled"]') && /下一页|next/i.test([el.getAttribute('aria-label'), el.textContent, el.className].join(' ')));
-  if (next) next.setAttribute('data-study-time-next', 'true');
-  return { entries, nextSelector: next ? '[data-study-time-next="true"]' : null, login: [...document.querySelectorAll('input[type="password"]')].some(visible), fingerprint: JSON.stringify(entries.map(({ title, group }) => [title, group])) };
-}
-
 export function collectStudyTimeDirectoryFromDOM() {
   const visible = el => !!(el?.getClientRects().length && !el.closest('[hidden],[class*="unipus-tabs_itemHidden"],.ant-collapse-content-hidden') && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none');
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim();

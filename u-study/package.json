@@ -1,6 +1,6 @@
 {
   "name": "u-study-workspace",
-  "version": "1.4.32",
+  "version": "1.4.33",
   "private": true,
   "type": "module",
   "description": "U校园课程查看与题库自动填答控制台",

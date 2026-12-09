@@ -1,6 +1,6 @@
 # U Study 使用说明
 
-U校园与学习通工作台，当前版本 **1.4.32**。在 Windows 本地运行，通过 Playwright 控制独立的 Edge / Chrome 窗口，无需浏览器扩展。
+U校园与学习通工作台，当前版本 **1.4.33**。在 Windows 本地运行，通过 Playwright 控制独立的 Edge / Chrome 窗口，无需浏览器扩展。
 
 完整变更和升级步骤见 [更新日志与发布报告](CHANGELOG.md)。
 

@@ -2,16 +2,16 @@
 
 Windows 本地运行的学习工作台，支持 U校园和学习通课程同步、进度查看、题库匹配和 AI 辅助填答。通过独立的 Edge / Chrome 窗口登录，工作台和个人数据保存在自己的电脑上。
 
-**当前版本 v1.4.32** · [GitHub 发布页](https://github.com/codezjj777/UCampus/releases/tag/v1.4.32) · [更新版本报告](u-study/CHANGELOG.md) · [详细使用说明](u-study/README.md)
+**当前版本 v1.4.33** · [GitHub 发布页](https://github.com/codezjj777/UCampus/releases/tag/v1.4.33) · [更新版本报告](u-study/CHANGELOG.md) · [详细使用说明](u-study/README.md)
 
-## v1.4.32 更新
+## v1.4.33 更新
 
-- **学习通**新增课程工作台，可同步章节、作业与考试进度，查看每项状态和截止时间，单独刷新一门课，并按需逐页或批量填答。
-- **U校园**改进词卡完成状态回查、口语录音和视频控件识别。「本次驻留」任务也会核对平台确认的新增时长。
+- 改进 U校园课程分组与学期识别，兼容不同标签排版、日期格式及分页，统一课程同步和学习时长模块的识别结果。
+- 综合成绩核对可复用已确认的当前课程地址，临时读取失败时保留时长基准并重试，连续失败后提示人工核对。
 
 ## 下载后直接使用
 
-1. 下载 [U-Study-1.4.32-windows-x64.zip](https://github.com/codezjj777/UCampus/releases/download/v1.4.32/U-Study-1.4.32-windows-x64.zip)。
+1. 下载 [U-Study-1.4.33-windows-x64.zip](https://github.com/codezjj777/UCampus/releases/download/v1.4.33/U-Study-1.4.33-windows-x64.zip)。
 2. 右键 ZIP → **全部解压缩**，将整个文件夹解压到自己的目录。不要在压缩包内运行。
 3. 双击 **`一键启动.cmd`**。便携版包含 Node.js 和运行依赖，无需另外安装 Node.js 或执行 npm 命令。
 4. 在工作台左上角选择平台，使用程序的专用窗口登录后点击 **同步课程**。参见 [U校园上手](#u校园首次使用)或 [学习通上手](#学习通首次使用)。

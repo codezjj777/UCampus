@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createBackgroundPage } from './browser-session.mjs';
-import { isStudyTimeURL, studyText, studyEntryMatches, isStudyIdleNotice, studyCredit, readStudyTimePageFromDOM, collectStudyTimeCoursesFromDOM, collectStudyTimeDirectoryFromDOM } from './study-time-dom.mjs';
+import { currentPlatformDOM } from './platform-dom.mjs';
+import { isStudyTimeURL, studyText, studyEntryMatches, isStudyIdleNotice, studyCredit, readStudyTimePageFromDOM, collectStudyTimeDirectoryFromDOM } from './study-time-dom.mjs';
 
 export const STUDY_TIME_HOME = 'https://ucloud.unipus.cn/app/cmgt/course-management';
 // The textbook initializes its fragment after the content has loaded. Course
@@ -78,6 +79,16 @@ export class StudyTimeBrowser {
   get windowOpen() { return !!(this.existingContext() || this.context); }
   get progressAvailable() { return this.windowOpen && this.isIdle(); }
   owns(page) { return this.ownedPages.has(page) && this.canOperatePage(page); }
+  activityCourseURL(courseId) {
+    const binding = this.binding;
+    if (!binding || binding.courseId !== courseId || binding.pending || binding.suspended || closed(binding.page) || !this.owns(binding.page)) return '';
+    if (studyTimePageAddress(binding.page.url()) !== studyTimePageAddress(binding.url) || !isStudyTimeURL(binding.courseURL)) return '';
+    const url = new URL(binding.courseURL);
+    // A course-resource address comes from the selected class's opened card.
+    // Keep this shortcut scoped to that live activity and its exact address.
+    return url.origin === new URL(STUDY_TIME_HOME).origin && /^\/app\/cmgt\/resource-detail\/\d+\/?$/.test(url.pathname)
+      ? studyTimePageAddress(url.href) : '';
+  }
   attach(page) {
     if (!this.ownedPages.has(page)) return;
     if (this.hooked.has(page)) return; this.hooked.add(page);
@@ -204,19 +215,23 @@ export class StudyTimeBrowser {
     const deadline = Date.now() + 20000;
     do {
       await this.clearIdleNotice(page, signal);
-      for (const report of await this.readFrames(page, collectStudyTimeCoursesFromDOM, signal)) {
+      const { collectCoursesFromDOM } = await currentPlatformDOM();
+      for (const report of await this.readFrames(page, collectCoursesFromDOM, signal)) {
         if (report.login) throw review('请在当前 U校园窗口完成登录后，再读取单元。');
-        if (!report.entries.length || report.fingerprint === previous) continue;
-        if (!course) return report;
+        const fingerprint = JSON.stringify(report.entries.map(entry => entry.id).sort());
+        if (!report.entries.length || fingerprint === previous) continue;
+        if (!course) return { ...report, fingerprint };
         const sourceId = course.id.startsWith('course-') ? course.id.slice(7) : course.id.startsWith('group:') ? course.id.split('|').at(-1) : '';
         const matches = report.entries.filter(entry => (!sourceId || entry.sourceId === sourceId) && studyText(entry.title) === studyText(course.entry?.title || course.title) &&
           (!course.group || ['name', 'className', 'period'].every(key => studyText(entry.group?.[key]) === studyText(course.group[key]))));
         if (matches.length > 1) throw review('学习窗口中存在同班级、同记分周期的重名课程，请核对课程。');
-        if (matches.length === 1) return { ...report, entry: matches[0] };
+        if (matches.length === 1) return { ...report, fingerprint, entry: matches[0] };
       }
       await sleep(this.pollMs, undefined, { signal });
     } while (Date.now() < deadline);
-    throw review(course ? 'U校园窗口未找到所选课程，请核对当前账号和课程列表。' : '课程列表尚未载入，请核对网络和登录。');
+    const error = review(course ? 'U校园窗口未找到所选课程，请核对当前账号和课程列表。' : '课程列表尚未载入，请核对网络和登录。');
+    error.retryable = true;
+    throw error;
   }
   async openCourse(course, signal) {
     if (this.catalog?.courseId === course.id && !closed(this.catalog.page) && this.catalog.page.url() === this.catalog.url) return this.catalog.page;
@@ -284,13 +299,16 @@ export class StudyTimeBrowser {
     this.nativeDialog = null;
     const catalog = await this.loadCatalog(course, task.unitId, signal);
     let page = catalog.page;
+    const choice = this.catalog;
+    const courseURL = choice?.courseId === course.id && choice.page === page &&
+      studyTimePageAddress(choice.url) === studyTimePageAddress(page.url()) ? choice.url : '';
     if (!catalog.current) {
       const target = catalog.report.entries.filter(entry => entry.key === task.entryKey && !entry.locked);
       if (target.length !== 1) throw review('所选学习页面已变化，请重新读取单元。');
       page = await this.clickNavigation(page, catalog.report.frame, target[0].selector, signal, { activity: true });
       if (page === catalog.page) this.catalog = null;
     } else if (task.entryKey !== 'current') throw review('学习页面与原任务不一致，请重新选择。');
-    this.binding = { page, url: page.url(), frameURL: '', identity: '', expectedTitle: task.entryTitle, pending: true, suspended: false };
+    this.binding = { page, courseId: course.id, courseURL, url: page.url(), frameURL: '', identity: '', expectedTitle: task.entryTitle, pending: true, suspended: false };
     return this.waitForActivity(page, task, signal);
   }
   async waitForActivity(page, task, signal, { binding = null } = {}) {
@@ -315,7 +333,8 @@ export class StudyTimeBrowser {
         else {
           const key = JSON.stringify([studyTimePageAddress(page.url()), studyTimePageAddress(report.frame.url()), identity]);
           if (stable === key) {
-            this.binding = { page, url: page.url(), frameURL: report.frame.url(), identity, suspended: false };
+            const { courseId, courseURL } = this.binding ?? {};
+            this.binding = { page, url: page.url(), frameURL: report.frame.url(), identity, suspended: false, ...(courseURL ? { courseId, courseURL } : {}) };
             return report;
           }
           stable = key; issue = '';

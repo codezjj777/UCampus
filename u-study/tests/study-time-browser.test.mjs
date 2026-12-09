@@ -6,7 +6,8 @@ import { chromium } from 'playwright-core';
 import { StudyTimeBrowser, STUDY_TIME_HOME, sharedStudyTimeBrowserAccess } from '../study-time-browser.mjs';
 import { OperationManager } from '../operation-manager.mjs';
 import { StudyTimeController } from '../study-time.mjs';
-import { readStudyTimePageFromDOM, collectStudyTimeDirectoryFromDOM, collectStudyTimeCoursesFromDOM, studyCredit } from '../study-time-dom.mjs';
+import { readStudyTimePageFromDOM, collectStudyTimeDirectoryFromDOM, studyCredit } from '../study-time-dom.mjs';
+import { collectCoursesFromDOM } from '../platform-dom.mjs';
 import { Store } from '../store.mjs';
 import { createApp } from '../server.mjs';
 import {accessToken,authorizedDashboard} from './fixtures/local-access.mjs';
@@ -89,7 +90,7 @@ test('shared-window study-time browser and dashboard', { timeout: 180000 }, asyn
     report = await page.evaluate(readStudyTimePageFromDOM); assert.equal(report.ready, false); assert.equal(report.hasAnswerControls, true); assert.equal(await page.locator('#answer').inputValue(), '原有草稿');
     await page.goto(fixtureBase + '/catalog'); report = await page.evaluate(collectStudyTimeDirectoryFromDOM);
     assert.equal(report.units.length, 2); assert.equal(report.entries[0].status, '已完成'); assert.equal(report.entries[0].preferred, true);
-    await page.goto(STUDY_TIME_HOME); report = await page.evaluate(collectStudyTimeCoursesFromDOM); assert.deepEqual(report.entries[0].group, group); assert.equal(report.entries[0].sourceId, 'book2'); await page.close();
+    await page.goto(STUDY_TIME_HOME); report = await page.evaluate(collectCoursesFromDOM); assert.deepEqual(report.entries[0].group, group); assert.equal(report.entries[0].sourceId, 'book2'); await page.close();
   });
   await t.test('the actual thirty-minute prompt is recognized without dialog roles, for div and input confirm controls', async () => {
     const page = await uiContext.newPage(); await page.goto(fixtureBase + '/lesson');

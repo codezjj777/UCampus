@@ -19,6 +19,43 @@ export async function vocabularyBrowserCases(t,context,root){
   const assertOnlyNext=async(f,count)=>{
     assert.deepEqual(await f.page.evaluate(()=>({next:window.nextClicks,auto:window.autoClicks,record:window.recordClicks,submit:window.submitClicks})),{next:count,auto:0,record:0,submit:0});assert.equal(f.task.answered,0);assert.equal(f.store.data.bank.length,0);
   };
+  await t.test('a previously skipped iExplore Reading Vocabulary entry advances all 30 cards and clears its mark',async()=>{
+    const store=await new Store(path.join(root,'reading-vocabulary'),{env:{}}).load();
+    const f=await setup({title:'Vocabulary',total:30,store});
+    try{
+      const path=['iExplore 1','1-2 iExplore 1: Reading'],key=JSON.stringify([f.task.unitId,path,'Vocabulary']);
+      f.task.entryKey=key;
+      const complete=f.engine.completeVocabulary.bind(f.engine);
+      f.engine.completeVocabulary=async(...args)=>{
+        await f.page.evaluate(()=>{
+          window.acks=0;
+          const style=document.createElement('style');
+          style.textContent='@keyframes antZoomIn{from{opacity:0;transform:scale(.2)}to{opacity:1;transform:scale(1)}}.ant-zoom-appear-active{animation:antZoomIn 60s linear paused;pointer-events:none}';
+          document.head.append(style);
+          const showNotice=()=>{
+            const wrap=document.createElement('div');wrap.className='ant-modal-wrap';
+            wrap.style.cssText='position:fixed;inset:0;z-index:1000;background:#0006';
+            wrap.innerHTML='<div class="ant-modal" role="dialog"><p>本单元学习时间：无限制</p><p>是否必修：必修</p><button>我知道了</button></div>';
+            wrap.querySelector('button').onclick=()=>{window.acks++;wrap.remove();};
+            document.body.append(wrap);
+            const dialog=wrap.querySelector('.ant-modal');
+            dialog.classList.add('ant-zoom-appear','ant-zoom-appear-active');
+            dialog.addEventListener('animationend',()=>dialog.classList.remove('ant-zoom-appear','ant-zoom-appear-active'),{once:true});
+          };
+          showNotice();
+          document.querySelector('.action.next').addEventListener('click',()=>{if(window.nextClicks===12)showNotice();});
+        });
+        return complete(...args);
+      };
+      await store.rememberManualEntry(f.task,f.settings,'no-fillable-questions','question-controls-v5');
+      f.engine.courseDirectory=async()=>({page:{}});
+      f.engine.refreshTaskDirectory=async()=>{const completed=await f.page.evaluate(()=>window.vocabularyFinished);return {activeUnitId:f.task.unitId,ready:true,entries:[{key,path,title:'Vocabulary',required:true,pending:!completed,completed}]};};
+      f.engine.openRequiredEntry=async()=>f.page;
+      f.engine.pages.release=async()=>({status:'retained'});
+      await f.engine.runTask(f.task,{},f.settings,AbortSignal.timeout(45000));
+      await assertOnlyNext(f,30);assert.equal(await f.page.evaluate(()=>window.acks),2);assert.equal(f.task.status,'completed');assert.equal(store.findManualEntry(f.task),null);
+    }finally{await f.page.close();await store.flush();}
+  });
   await t.test('the real 59-card flow uses exactly 59 next clicks and ignores the preloaded completion slide',async()=>{
     const f=await setup();try{
       const first=await f.page.evaluate(readVocabularyFromDOM);assert.equal(first.current,1);assert.equal(first.completed,false);

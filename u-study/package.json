@@ -1,6 +1,6 @@
 {
   "name": "u-study-workspace",
-  "version": "1.4.31",
+  "version": "1.4.32",
   "private": true,
   "type": "module",
   "description": "U校园课程查看与题库自动填答控制台",
@@ -10,6 +10,7 @@
     "build": "node build.mjs",
     "test": "node tests/run.mjs",
     "test:browser": "node tests/browser.test.mjs",
+    "test:chaoxing": "node tests/chaoxing-browser.test.mjs",
     "test:study-time": "node tests/study-time.test.mjs",
     "test:study-time:browser": "node tests/study-time-browser.test.mjs",
     "test:study-time:grades": "node tests/study-time-grades.test.mjs",
@@ -24,15 +25,20 @@
     "node": ">=20.19.0"
   },
   "dependencies": {
+    "linkedom": "^0.18.14",
     "playwright-core": "^1.56.0"
   },
   "devDependencies": {
-    "linkedom": "^0.18.14",
     "react": "16.14.0",
     "react-dom": "16.14.0",
     "react-sortable-hoc": "1.11.0"
   },
   "files": [
+    "chaoxing.mjs",
+    "chaoxing-dom.mjs",
+    "chaoxing-http.mjs",
+    "chaoxing-progress.mjs",
+    "dist/chaoxing.js",
     "package.json",
     "package-lock.json",
     "README.md",

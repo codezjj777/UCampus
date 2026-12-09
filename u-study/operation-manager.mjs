@@ -1,4 +1,4 @@
-const labels={connect:'连接登录窗口',sync:'同步课程',open:'打开课程',catalog:'读取目录',answer:'处理答题任务',settings:'保存设置'};
+const labels={connect:'连接登录窗口',sync:'同步课程',open:'打开课程',catalog:'读取目录',answer:'处理答题任务',chaoxing:'处理学习通任务',settings:'保存设置'};
 
 /** One owner for operations that navigate the shared browser or change task settings. */
 export class OperationManager {

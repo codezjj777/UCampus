@@ -3,12 +3,22 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import path from 'node:path';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {readExerciseNavigationFromDOM} from './platform-dom.mjs';
+import {LessonActionBlockedError,performControlAction} from './lesson-actions.mjs';
 import {installOralInputFromDOM,oralInputActionFromDOM,reserveOralPage} from './oral-input.mjs';
 import {prepareOralDraft} from './oral-draft.mjs';
 import {prepareShortOralAudio} from './oral-short.mjs';
 export {validateRetelling} from './oral-draft.mjs';
 
 export const ORAL_HANDLER='oral-recording-v2';
+export const THINKING_AND_SPEAKING_HANDLER='thinking-and-speaking-v1';
+export const isThinkingAndSpeakingTitle=title=>typeof title==='string'&&/^thinking\s+and\s+speaking$/i.test(title.trim());
+
+export function isThinkingAndSpeakingEntry(task){
+  try{
+    const [unit,parts,title]=JSON.parse(task.entryKey);
+    return unit===task.unitId&&Array.isArray(parts)&&isThinkingAndSpeakingTitle(title);
+  }catch{return false;}
+}
 
 export async function inspectOralLessonFromDOM(){
   // Heavy speaking SDK bundles may arrive after the lesson header. Keep the
@@ -29,10 +39,52 @@ export async function inspectOralLessonFromDOM(){
 
 // Public lesson content and recording controls only; no recorder internals,
 // answer keys, platform completion flags or account data are inspected.
-export function readOralActivityFromDOM(){
+export function readOralActivityFromDOM({thinkingAndSpeaking=false}={}){
   const visible=el=>{if(!el?.getClientRects().length)return false;for(let node=el;node;node=node.parentElement){const style=getComputedStyle(node);if(node.matches('[hidden],[aria-hidden=true],[inert]')||style.display==='none'||style.visibility==='hidden')return false;}return true;};
   const clean=value=>String(value||'').replace(/\s+/g,' ').trim();
   const text=el=>clean(el.innerText||el.textContent);
+  const enabled=el=>!!el&&visible(el)&&!el.closest(':disabled,[disabled],[aria-disabled=true],.disabled');
+  const stopIcons='svg path[d^="M645.744434,351"],svg.recordCircle,[data-oral-stop-icon]';
+  const busySelector='.ant-spin-spinning,[aria-busy=true],[data-uploading=true],.uploading,.is-uploading';
+  const recordingNotices=()=>[...document.querySelectorAll('.ant-message-notice,[role=alert],.ant-modal-body')].filter(visible).map(text).filter(Boolean).map(value=>value.slice(0,500));
+  const recordingError=notices=>notices.find(value=>/(?:录音|音频|上传|保存|麦克风|网络)[\s\S]{0,60}(?:失败|错误|超时|异常|太短|过短|时长不足)|(?:upload|recording|microphone|saving)[\s\S]{0,60}(?:failed|error|timed out|too short)/i.test(value))||'';
+
+  // Thinking and speaking uses the personal recorder without a Directions block.
+  const responses=thinkingAndSpeaking?[...document.querySelectorAll('.p-oral-personal-state')].filter(row=>visible(row)&&row.querySelector('.oral-personal-state-sentence-container')&&row.querySelector('.oral-personal-state__reply .record-button-group')):[];
+  const singleResponse=responses.length>0;
+  const recordingRows=singleResponse?responses:[...document.querySelectorAll('.oral-study-sentence,.dialog-follow-question-wrapper .role-wrapper')].filter(row=>visible(row)&&(!row.matches('.role-wrapper')||row.querySelector('.reply-buttons .record-button-group')));
+  if(recordingRows.length){
+    const scopeOf=row=>row.closest('.layout-container,.pc-main-container,main')||document.body;
+    const scope=scopeOf(recordingRows[0]),recordCSS='.ucomp-recorder .button-record';
+    // The common recorder uses a partially filled ring while recording. The
+    // desktop recorder renders a square stop icon inside its mic control.
+    const activeIcons=`${stopIcons},svg circle[r="408"][stroke="currentColor"][stroke-dashoffset]:not([stroke-dashoffset="0"])`;
+    const activeState=`:is([aria-pressed="true"],:has(${activeIcons}))`;
+    for(const el of document.querySelectorAll('[data-ustudy-sentence-record]'))el.removeAttribute('data-ustudy-sentence-record');
+    const controls=[...scope.querySelectorAll(recordCSS)].filter(visible);
+    const fieldCSS='textarea,select,input:not([type=hidden]):not([type=button]):not([type=range]),[contenteditable=true],[role=radio],[role=checkbox],[role=combobox],.option-wrap,.sortable-list-wrapper';
+    const hasOtherFields=[...scope.querySelectorAll(fieldCSS)].some(el=>enabled(el)&&!el.readOnly);
+    const rows=recordingRows.map((row,index)=>{
+      const content=row.querySelector('.oral-personal-state-sentence-container,.sentence-html-container,.question-reply-content')?.cloneNode(true);
+      content?.querySelectorAll('.p-oral-personal-state-score_layout,.score_layout,.reply-buttons,.record-button-group,.translate-wrapper,.sentence-result-score-detail').forEach(el=>el.remove());
+      const prompt=clean(content?.textContent);
+      const buttons=[...row.querySelectorAll(recordCSS)].filter(visible),record=buttons.length===1?buttons[0]:null;
+      const recording=record?.getAttribute('aria-pressed')==='true'||!!record?.querySelector(activeIcons);
+      const readyReplay=[...row.querySelectorAll('.audio-replay .audio-control-box,.audio-replay:is(button,[role=button],.audio-control-box)')].some(enabled);
+      const saved=readyReplay&&(!singleResponse||![...row.querySelectorAll('.record-count-down')].some(visible));
+      const selector=`[data-ustudy-sentence-record="${index}"]`;
+      if(record)record.setAttribute('data-ustudy-sentence-record',String(index));
+      return {prompt,hasControl:!!record,recording,saved,
+        startSelector:enabled(record)&&!recording?`${selector}:not(${activeState})`:'',
+        stopSelector:enabled(record)&&recording?`${selector}${activeState}`:''};
+    });
+    const incomplete=singleResponse&&rows.length!==1||controls.length!==rows.length||recordingRows.some(row=>scopeOf(row)!==scope)||rows.some(row=>!row.hasControl||!row.prompt);
+    const issue=hasOtherFields?'录音页同时有其他作答控件，请核对题目。':incomplete?'录音题目或按钮尚未完整识别。':'';
+    const notices=recordingNotices();
+    return {recognized:true,kind:singleResponse?'response':'sentences',ready:!issue,issue,hasOtherFields,rows,
+      prompt:rows.map(row=>row.prompt).join('\n'),saving:[...scope.querySelectorAll(busySelector)].some(visible),uploadError:recordingError(notices)};
+  }
+
   const retelling=value=>/\bretell\b[\s\S]{0,160}\b(?:own words|story)\b/i.test(value);
   const candidates=[...document.querySelectorAll('[data-ipublish-question-group-type^="oral_"],.layout-container,main')].filter(visible).filter(el=>{
     const scope=el.closest('.layout-container,main')||el;
@@ -64,12 +116,11 @@ export function readOralActivityFromDOM(){
   const clone=root.cloneNode(true);for(const el of [clone,...clone.querySelectorAll('*')])for(const attr of [...el.attributes])if(/src|href|token|cookie|secret|password|value/i.test(attr.name)||attr.name.startsWith('on')||/https?:\/\/|^data:|^blob:/.test(attr.value))el.removeAttribute(attr.name);
   root.setAttribute('data-ustudy-oral-root','true');
   const clocks=text(root).match(/\b\d{1,2}:\d{2}\b/g)||[];
-  const enabled=el=>el&&visible(el)&&!el.closest('[disabled],[aria-disabled=true],.disabled');
   const recordButtons=[...root.querySelectorAll('.p-oral-personal-state .ucomp-recorder .button-record')].filter(visible);
   const record=recordButtons.length===1?recordButtons[0]:null;
   // The site's idle button also says "end recording". Its actual stop icon,
   // rather than that label or the countdown, distinguishes a live recording.
-  const recording=!!record&&(record.getAttribute('aria-pressed')==='true'||!!record.querySelector('svg path[d^="M645.744434,351"],svg.recordCircle,[data-oral-stop-icon]'));
+  const recording=!!record&&(record.getAttribute('aria-pressed')==='true'||!!record.querySelector(stopIcons));
   const replay=[...root.querySelectorAll('.audio-replay')].filter(enabled);
   const saved=replay.length===1&&![...root.querySelectorAll('.record-count-down')].some(visible);
   const clock=clocks.length===1?clocks[0].split(':').reduce((minutes,seconds)=>Number(minutes)*60+Number(seconds)):0;
@@ -77,9 +128,9 @@ export function readOralActivityFromDOM(){
   const progress=/^\d+(?:\.\d+)?%$/.test(percent)?Number(percent.slice(0,-1)):null;
   const issue=fields.length?'口语页同时有其他作答控件，需要核对题目边界。':recordButtons.length!==1?'尚未找到唯一的口语录音按钮。':recording?'当前页面已有录音正在进行，尚未替换输入。':!saved&&(!enabled(record)||clock<10||clock>600)?'录音按钮或录音时间限制尚未就绪。':'';
   if(record)record.setAttribute('data-ustudy-oral-record','true');if(replay.length===1)replay[0].setAttribute('data-ustudy-oral-replay','true');
-  const notices=[...document.querySelectorAll('.ant-message-notice,[role=alert]')].filter(visible).map(text).filter(Boolean).map(value=>value.slice(0,500));
-  const saving=[...root.querySelectorAll('.ant-spin-spinning,[aria-busy=true],[data-uploading=true],.uploading,.is-uploading')].some(visible);
-  const uploadError=notices.find(value=>/(?:录音|音频|上传|保存|网络)[\s\S]{0,60}(?:失败|错误|超时|异常)|(?:upload|recording|saving)[\s\S]{0,60}(?:failed|error|timed out)/i.test(value))||'';
+  const notices=recordingNotices();
+  const saving=[...root.querySelectorAll(busySelector)].some(visible);
+  const uploadError=recordingError(notices);
   return {recognized:true,ready:!issue,kind,prompt,instructions,context,controls:info,clocks,audio,progress,recording,saved,saving,uploadError,maxSeconds:saved?180:clock,recordSelector:record?'[data-ustudy-oral-record="true"]':'',replaySelector:replay.length===1?'[data-ustudy-oral-replay="true"]':'',rootSelector:'[data-ustudy-oral-root="true"]',issue,hasOtherFields:fields.length>0,notices,diagnostics:{rootHTML:clone.outerHTML.slice(0,60000)}};
 }
 
@@ -95,7 +146,10 @@ export function collectOralSourceFromDOM(){
   return {context,complete:!loading&&context.length>=200&&context.length<=60000};
 }
 
-export function oralIdentity(oral){return createHash('sha256').update(JSON.stringify([oral.prompt,oral.instructions,oral.context,oral.progress,oral.navigation?.key])).digest('hex');}
+export function oralIdentity(oral){
+  const fields=oral.rows?[oral.kind,oral.rows.map(row=>row.prompt),oral.navigation?.progress,oral.navigation?.key]:[oral.prompt,oral.instructions,oral.context,oral.progress,oral.navigation?.key];
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex');
+}
 
 export function isOralRetellEntry(task){
   try{const [unit,parts,title]=JSON.parse(task.entryKey);return unit===task.unitId&&Array.isArray(parts)&&parts.includes('Getting the idea')&&/^Exercise\s+\d+$/i.test(title);}catch{return false;}
@@ -176,21 +230,37 @@ async function waitOralSaved(check,signal){
 }
 
 async function continueOralPage(engine,task,page,oral,settings,signal,{check,replace=false}){
-  const review=message=>({review:true,message,oralHandler:ORAL_HANDLER});
-  const checkpoint=async()=>{const fresh=await check();if(!fresh.saved||fresh.recording||fresh.saving||fresh.uploadError)throw new Error('当前口语录音的保存状态已变化，尚未翻页或提交。');};
+  const direct=!!oral.rows,requiresSaved=oral.kind==='response';
+  const recordedMessage=oral.kind==='sentences'?'逐句录音操作已结束':'口语录音已保存';
+  const review=message=>({review:true,message,oralHandler:ORAL_HANDLER,...(direct?{oralDone:true}:{})});
+  const checkpoint=async()=>{
+    if(direct)await engine.gate(task,signal);
+    const fresh=await check();
+    const ready=direct?fresh.ready&&fresh.rows.every(row=>!row.recording&&(!requiresSaved||row.saved)):fresh.saved&&!fresh.recording;
+    if(!ready||fresh.saving||fresh.uploadError)throw new Error('当前口语录音状态已变化，尚未翻页或提交。');
+  };
   await checkpoint();const snapshot={oralActivity:oral,signature:oral.key,navigation:oral.navigation,pageURL:oral.pageURL,frame:oral.frame,questions:[]};
-  const internal=oral.progress>0&&oral.progress<100;
-  if(!settings.autoSubmit&&!internal)return review('口语录音已保存，请在 U校园检查并提交，再点击「继续核对」。');
+  const progress=direct?oral.navigation?.progress:oral.progress;
+  const internal=progress>0&&progress<100||direct&&oral.navigation?.hasNextQuestion;
+  if(!direct&&!settings.autoSubmit&&!internal)return review('口语录音已保存，请在 U校园检查并提交，再点击「继续核对」。');
   for(const kind of internal?['next','submit']:['submit','next']){
+    if(direct&&kind==='next'&&!internal&&!settings.autoSubmit)continue;
     const selector=kind==='next'?settings.nextSelector||'':settings.submitSelector||'',candidates=[];
-    for(const frame of await engine.activeFrames(page)){
-      const report=await frame.evaluate((await import('./platform-dom.mjs')).findActionInDOM,{kind,selector,includeDiagnostics:true});if(report?.count>1)throw new Error('口语题有多个保存入口，需要核对。');if(report?.selector)candidates.push(frame);
-    }
+    // The submit button may enable shortly after the saved replay appears.
+    const deadline=Date.now()+(direct&&requiresSaved&&kind==='submit'?3000:0);
+    do{
+      for(const frame of await engine.activeFrames(page)){
+        const report=await frame.evaluate((await import('./platform-dom.mjs')).findActionInDOM,{kind,selector,includeDiagnostics:true});if(report?.count>1)throw new Error('口语题有多个保存入口，需要核对。');if(report?.selector)candidates.push(frame);
+      }
+      if(candidates.length||Date.now()>=deadline)break;
+      await sleep(150,undefined,{signal});await checkpoint();
+    }while(true);
     if(candidates.length>1)throw new Error('多个页面同时显示保存入口，尚未提交口语题。');
     if(!candidates.length)continue;
-    if(kind==='submit'&&!settings.autoSubmit)return review('口语录音已保存，请在 U校园检查后提交，再点击「继续核对」。');
+    if(kind==='submit'&&!settings.autoSubmit)return review(`${recordedMessage}，请在 U校园检查后提交，再点击「继续核对」。`);
     if(await engine.action(candidates[0],kind,selector,{signal,checkpoint})){
-      engine.store.addLog(task,kind==='next'?'已保存口语录音并点击「下一题」，正在核对本项目后续页面。':'已提交口语录音，正在核对平台结果与目录状态。');
+      const continuation=direct?`${recordedMessage}，已点击「下一题」。`:'已保存口语录音并点击「下一题」，正在核对本项目后续页面。';
+      engine.store.addLog(task,kind==='next'?continuation:'已提交口语录音，正在核对平台结果与目录状态。');
       if(kind==='next'){
         if(replace){
           const next=await engine.waitNextExercisePage(task,page,settings,snapshot,signal);
@@ -199,14 +269,120 @@ async function continueOralPage(engine,task,page,oral,settings,signal,{check,rep
         }
         return {nextPage:true,oralDone:true,snapshot,signature:oral.key,entryURL:oral.pageURL};
       }
-      return {oralDone:true,feedback:await engine.waitSubmissionFeedback(task,page,signal)};
+      return direct?{oralDone:true}:{oralDone:true,feedback:await engine.waitSubmissionFeedback(task,page,signal)};
     }
   }
+  if(direct)return {oralDone:true,message:`${recordedMessage}，目录尚未确认此项目完成。请在课程页核对后点击「继续核对」。`};
   return review('口语录音已保存，尚未找到唯一的下一题或提交入口，请检查后点击「继续核对」。');
+}
+
+// The platform ignores a second click on this recorder for one second.
+const RECORD_CLICK_INTERVAL_MS=1000;
+
+async function runDirectRecordings(engine,task,page,oral,settings,signal){
+  const singleResponse=oral.kind==='response';
+  const read=async()=>{
+    const fresh=await engine.readOralActivity(page);
+    if(!fresh?.rows||fresh.key!==oral.key||fresh.frame!==oral.frame||fresh.pageURL!==oral.pageURL||fresh.frameURL!==oral.frameURL)throw new Error('录音的题页或题目已变化。');
+    assertOralEntry(task,page,fresh);
+    return fresh;
+  };
+  const check=async()=>{
+    const fresh=await read();
+    if(!fresh.ready||fresh.uploadError)throw new Error(fresh.issue||fresh.uploadError||'录音控件尚未就绪。');
+    return fresh;
+  };
+  const waitFor=async(ready,message,timeout=15000)=>{
+    const deadline=Date.now()+timeout;
+    do{
+      signal?.throwIfAborted();const fresh=await check();if(ready(fresh))return fresh;
+      await sleep(100,undefined,{signal});
+    }while(Date.now()<deadline);
+    throw new Error(message);
+  };
+  const selectorFor=(fresh,index,starting)=>{
+    const row=fresh.rows[index];
+    if(!starting)return row.stopSelector;
+    return !row.saved&&!fresh.saving&&!fresh.rows.some(item=>item.recording)?row.startSelector:'';
+  };
+  const clickRecorder=async(fresh,index,starting,{onClick,cleanup=false}={})=>{
+    const selector=selectorFor(fresh,index,starting),actionSignal=cleanup?undefined:signal;
+    let clicked=false;
+    const controls={store:engine.store,checkpoint:async()=>{
+      actionSignal?.throwIfAborted();
+      // A dispatched start must be followed by a stop before honoring a pause.
+      if(starting&&!clicked)await engine.gate(task,actionSignal);
+    }};
+    await performControlAction(controls,fresh.frame,starting?'startRecording':'stopRecording',selector,async locator=>{
+      const current=await (cleanup?read():check());
+      if(selectorFor(current,index,starting)!==selector)throw new LessonActionBlockedError('点击前录音状态已变化，请核对后点击「继续核对」。');
+      actionSignal?.throwIfAborted();
+      await locator.click({timeout:3000,noWaitAfter:true});
+      clicked=true;onClick?.();
+    },{signal:actionSignal});
+  };
+  const waitForReview=async(index,message)=>{
+    signal?.throwIfAborted();
+    const label=singleResponse?'当前口语题':`第 ${index+1} 句`;
+    task.status='review';engine.store.addLog(task,`${label}，${message}`,'warning');
+    engine.store.changed();await engine.gate(task,signal);
+  };
+  const clickWithReview=async(index,starting,onClick)=>{
+    const settled=state=>starting?state.rows[index].saved&&!state.saving:!state.rows[index].recording;
+    for(;;){
+      if(starting)await engine.gate(task,signal);
+      const fresh=await waitFor(state=>settled(state)||selectorFor(state,index,starting)||starting&&state.rows.some(item=>item.recording),
+        starting?'录音按钮一直不可用。':'结束录音按钮一直不可用。');
+      if(starting&&fresh.rows.some(row=>row.recording)){
+        await waitForReview(index,'页面已有录音正在进行，请先结束这段录音后点击「继续核对」。');
+        continue;
+      }
+      if(settled(fresh))return false;
+      try{
+        await clickRecorder(fresh,index,starting,{onClick});
+        return true;
+      }catch(error){
+        signal?.throwIfAborted();
+        if(error.code!=='LESSON_ACTION_BLOCKED')throw error;
+        if(settled(await check()))return false;
+        await waitForReview(index,error.message);
+      }
+    }
+  };
+  try{
+    if(!oral.ready)throw new Error(oral.issue||'录音控件尚未就绪。');
+    let stopped=0;
+    for(const index of oral.rows.keys()){
+      const label=singleResponse?'当前口语题':`第 ${index+1} 句`;
+      let stopAfter=0,stopClicked=false;
+      try{
+        if(!await clickWithReview(index,true,()=>{stopAfter=Date.now()+RECORD_CLICK_INTERVAL_MS;}))continue;
+        await waitFor(state=>state.rows[index].recording,`${label}未进入录音状态，请核对录音控件或麦克风权限。`);
+        const delay=stopAfter-Date.now();if(delay>0)await sleep(delay,undefined,{signal});
+        await clickWithReview(index,false,()=>{stopClicked=true;});
+        await waitFor(state=>!state.rows[index].recording&&!state.saving&&(!singleResponse||state.rows[index].saved),
+          singleResponse?'口语录音尚未显示保存，请核对录音状态。':`${label}录音尚未退出，请核对录音状态。`,singleResponse?30000:15000);
+      }finally{
+        if(stopAfter&&!stopClicked){
+          const delay=stopAfter-Date.now();if(delay>0)await sleep(delay);
+          const current=await read().catch(()=>null);
+          if(current?.rows[index]?.stopSelector)await clickRecorder(current,index,false,{cleanup:true}).catch(()=>{});
+        }
+      }
+      stopped++;task.answered++;engine.store.changed();
+    }
+    task.pages++;engine.store.changed();
+    engine.store.addLog(task,singleResponse?'已确认当前口语录音保存。':`已核对本页 ${oral.rows.length} 句录音，刚结束 ${stopped} 句。`);
+    return await continueOralPage(engine,task,page,oral,settings,signal,{check});
+  }catch(error){
+    signal?.throwIfAborted();
+    return {review:true,oralHandler:ORAL_HANDLER,message:`${error.message} 请在 U校园核对${singleResponse?'当前口语题':'当前句子'}后点击「继续核对」。`};
+  }
 }
 
 export async function runOralActivity(engine,task,page,oral,settings,signal){
   signal?.throwIfAborted();await engine.disposeExerciseLearning(task.id);engine.pages.protect(page,'oral-review');
+  if(oral.rows)return runDirectRecordings(engine,task,page,oral,settings,signal);
   let reservation,bridges=[],captured=false,started=false,retryReview,token=randomUUID();
   const review=message=>({review:true,message,oralHandler:ORAL_HANDLER});
   const check=async()=>{await engine.gate(task,signal);const fresh=await engine.readOralActivity(page);if(!fresh||fresh.key!==oral.key)throw new Error('口语题或对应原文已切换，已停止录音和提交。');assertOralEntry(task,page,fresh);return fresh;};

@@ -5,10 +5,12 @@ import {Automation} from '../automation.mjs';
 import {Store} from '../store.mjs';
 import {dragVideoProgress} from '../video-view.mjs';
 import {videoViewHTML,videoViewTitle} from './fixtures/video-view.mjs';
+import {multiPageExerciseHTML} from './fixtures/multi-page-exercise.mjs';
+import {parseModelAnswer} from '../shared/core.mjs';
 
 export async function videoViewBrowserCases(t,context,root){
   const bytes=await readFile(new URL('./fixtures/video-view.webm',import.meta.url));
-  async function setup({mode='normal',store,iframe=false}={}){
+  async function setup({mode='normal',store,iframe=false,allowNext=false}={}){
     const page=await context.newPage();await page.route('**/video-view.webm',route=>{
       const range=route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/),start=range?Number(range[1]):0,end=range?.[2]?Math.min(Number(range[2]),bytes.length-1):bytes.length-1;
       return route.fulfill({status:range?206:200,contentType:'video/webm',headers:{'Accept-Ranges':'bytes',...(range?{'Content-Range':`bytes ${start}-${end}/${bytes.length}`}:{})},body:bytes.subarray(start,end+1)});
@@ -22,13 +24,52 @@ export async function videoViewBrowserCases(t,context,root){
     const task={id:'video-view-'+Math.random(),courseId:'video-book',unitId:'video-unit',entryKey:JSON.stringify(['video-unit',['Active reading','Analyzing writing techniques',videoViewTitle],videoViewTitle]),unitLabel:'Unit 4',currentEntry:videoViewTitle,status:'running',answered:0,pages:0,logs:[],manualItems:[]};
     const localStore=store||{directory:'.cache',data:{tasks:[task],bank:[]},changed(){},addLog(task,message,level='info'){task.logs.push({message,level});}},engine=new Automation(localStore),settings={aiEnabled:false,autoSubmit:false};
     engine.pages.attach(context);engine.pages.track(page,'lesson',{taskId:task.id});engine.askModel=engine.fillQuestion=engine.verifyQuestion=engine.media.resolve=async()=>assert.fail('passive video does not request AI, transcribe or fill answers');
-    const action=engine.action.bind(engine);engine.action=async(frame,kind,...args)=>{assert.equal(kind,'notice','passive video must not submit or navigate to another task');return action(frame,kind,...args);};
+    const action=engine.action.bind(engine);engine.action=async(frame,kind,...args)=>{assert.ok(kind==='notice'||allowNext&&kind==='next','unexpected passive video action: '+kind);return action(frame,kind,...args);};
     const wait=engine.waitQuestions.bind(engine);engine.waitQuestions=(task,page,settings,signal,options)=>wait(task,page,settings,signal,{...options,timeout:700});
     const complete=engine.completeVideoView.bind(engine);engine.completeVideoView=(task,page,snapshot,settings,signal)=>complete(task,page,snapshot,settings,signal,{playTimeoutMs:700,seekTimeoutMs:800,endTimeoutMs:2500,pollMs:50});
     const gate=engine.gate.bind(engine);engine.gate=async(task,signal)=>{signal?.throwIfAborted();if(task.status==='review')throw new Error('Unexpected passive-video review: '+task.logs.slice(-3).map(log=>log.message).join(' | '));return gate(task,signal);};
     return {page,frame,task,store:localStore,engine,settings};
   }
   const inspect=f=>f.frame.evaluate(()=>{const video=document.querySelector('video');return {time:video.currentTime,duration:video.duration,paused:video.paused,ended:video.ended,seekable:Array.from({length:video.seekable.length},(_,i)=>[video.seekable.start(i),video.seekable.end(i)]),plays:window.playClicks,drags:window.dragStarts,seeks:window.seekRequests,nativeEnds:window.nativeEnds,trusted:window.videoPointerTrusted,events:window.seekEvents,actions:window.playerActions};});
+  await t.test('Viewing video continues through both answer pages and final submission',async()=>{
+    const f=await setup({allowNext:true});
+    try{
+      const engine=new Automation(f.store);
+      engine.askModel=async question=>parseModelAnswer(JSON.stringify({answers:question.type==='multiple'?['The Gift of the Magi','The Last Leaf']:['After Twenty Years.']}),question);
+      engine.waitQuestions=(task,page,settings,signal,options)=>Automation.prototype.waitQuestions.call(engine,task,page,settings,signal,{...options,timeout:1500});
+      await f.page.evaluate(html=>{
+        const header=document.querySelector('header').outerHTML;
+        document.querySelector('main').insertAdjacentHTML('afterbegin','<div class="comp-question-progress" style="width:100%;height:4px"></div>');
+        document.body.insertAdjacentHTML('beforeend','<footer class="question-common-course-page"><a class="btn">下一题</a></footer>');
+        document.querySelector('footer a').onclick=()=>{
+          document.open();document.write(html.replace(/<header>.*?<\/header>/s,header));document.close();
+        };
+      },multiPageExerciseHTML({}));
+      const result=await engine.answerEntry(f.task,f.page,{autoSubmit:true,aiEnabled:true},new AbortController().signal);
+      assert.ok(result.feedback?.summary,JSON.stringify({message:result.message,logs:f.task.logs}));
+      assert.equal(f.task.pages,2);
+      assert.deepEqual(await f.page.evaluate(()=>[window.nextClicks,window.savedChoices,window.savedText,window.submitted]),[1,['The Gift of the Magi','The Last Leaf'],'After Twenty Years.',true]);
+    }finally{await f.page.close();}
+  });
+  for(const withProgress of [true,false])await t.test('Viewing video opens the following fill-in page '+(withProgress?'with a nested progress bar':'with only the exercise footer'),async()=>{
+    const f=await setup({allowNext:true}),signal=new AbortController().signal;
+    try{
+      await f.page.evaluate(withProgress=>{
+        if(withProgress)document.querySelector('main').insertAdjacentHTML('afterbegin','<div class="layout-progress-container"><div class="comp-question-progress" style="width:100%"><div class="percent" style="width:33.33%;height:4px"></div></div></div>');
+        document.body.insertAdjacentHTML('beforeend','<footer class="question-common-course-page"><a class="btn">下一题</a></footer>');
+        document.querySelector('footer a').onclick=()=>{
+          window.nextClicks=(window.nextClicks||0)+1;
+          document.querySelector('main').innerHTML='<fieldset><legend>Complete the advice from the clip.</legend><input type="text"></fieldset>';
+        };
+      },withProgress);
+      const result=await f.engine.answerEntryAttempt(f.task,f.page,f.settings,signal);
+      assert.equal(result.nextPage,true,JSON.stringify(result));
+      assert.equal(result.snapshot.navigation.progress,withProgress?33.33:null);
+      const next=await f.engine.waitNextExercisePage(f.task,f.page,f.settings,result.snapshot,signal,{timeout:3000});
+      assert.equal(next.boundary,false);assert.equal(next.snapshot.questions.length,1);
+      assert.equal(await f.page.evaluate(()=>window.nextClicks),1);
+    }finally{await f.page.close();}
+  });
   await t.test('a paused real video is mouse-dragged to its final second before the play click and natural ending',async()=>{
     const f=await setup();try{
       const result=await f.engine.answerEntryAttempt(f.task,f.page,f.settings,new AbortController().signal),state=await inspect(f);assert.equal(result.videoDone,true,JSON.stringify({result,state,logs:f.task.logs}));assert.equal(state.ended,true);assert.equal(state.nativeEnds,1);assert.equal(state.drags,1);assert.ok(Math.abs(state.seeks[0]-(state.duration-1))<.2);assert.deepEqual(state.actions.map(action=>action.kind),['drag','play']);assert.equal(state.actions[0].paused,true);assert.ok(Math.abs(state.actions[1].time-(state.duration-1))<.2);assert.deepEqual(state.trusted,[true]);assert.equal(f.task.answered,0);assert.equal(f.store.data.bank.length,0);

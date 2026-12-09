@@ -72,6 +72,33 @@ test('the vocabulary completion page waits for the directory without clicking le
   engine.readExerciseFeedback=async()=>({summary:false,failed:false});engine.action=async()=>assert.fail('no submit or summary navigation for vocabulary');engine.refreshTaskDirectory=async()=>({entries:[{...entry,completed:++refreshes===3}]});
   const result=await engine.waitTaskCompletion({status:'running'},{},{},entry,undefined,{vocabularyComplete:true,delayMs:0});assert.equal(result.matched.completed,true);assert.equal(refreshes,3);
 });
+test('directory timeouts retry then wait for continue without repeating any card action',async t=>{
+  const {store}=await fixture(t),{engine,entry,task}=engineFor(store),run=task(),refresh=engine.refreshTaskDirectory;
+  let played=0,reads=0,reviews=0;
+  engine.answerEntry=async()=>{played++;return {vocabularyDone:true};};
+  engine.refreshTaskDirectory=async(...args)=>{
+    if(played&&++reads<=2)throw Object.assign(new Error('目录仍在加载'),{code:'DIRECTORY_NOT_READY'});
+    if(played)entry.completed=true;
+    return refresh(...args);
+  };
+  engine.gate=async()=>{if(run.status==='review'){reviews++;run.status='running';}};
+  await engine.runTask(run,{}, {},new AbortController().signal);
+  assert.equal(reviews,1);assert.equal(played,1);assert.equal(run.status,'completed');assert.equal(run.requiredCompleted,1);
+});
+test('legacy end-screen timeout can recheck the same unit from stored history',async t=>{
+  const {store,directory}=await fixture(t);
+  const task={...scope,id:'old-vocab',status:'failed',logs:[{message:'已确认词卡结束页：全部 30 个词条已浏览，正在回查必修目录。'},{message:'U校园目录仍在加载，请检查网络和登录状态。'}]};
+  store.data.courses=[{id:scope.courseId,title:'Book',url:'https://ucloud.unipus.cn/course'}];
+  store.data.tasks=[task];await store.flush();
+  const loaded=await new Store(directory,{env:{}}).load(),engine=new Automation(loaded);
+  const saved=loaded.data.tasks[0];assert.equal(saved.directoryReviewPending,true);
+  engine.courseDirectory=async()=>({page:{},url:'directory'});engine.navigate=async()=>{};
+  const entry={key:scope.entryKey,path:[],title:'New words',required:true,completed:false};
+  engine.prepareDirectory=async(_page,unit)=>{assert.equal(unit,scope.unitId);return {entries:[entry]};};
+  await engine.recheckDirectory(task.id);assert.equal(saved.directoryReviewPending,true);
+  entry.completed=true;await engine.recheckDirectory(task.id);
+  assert.equal(saved.status,'completed');assert.equal(saved.requiredCompleted,1);assert.equal(saved.directoryReviewPending,undefined);await loaded.flush();
+});
 test('manual vocabulary handler versions and selective deletion are validated and atomic',async t=>{
   const {store,directory}=await fixture(t);await store.rememberManualEntry(scope,{},'no-fillable-questions',VOCABULARY_HANDLER);await store.flush();const restored=await new Store(directory,{env:{}}).load();assert.equal(restored.findManualEntry(scope).handler,VOCABULARY_HANDLER);await restored.flush();
   await assert.rejects(store.rememberManualEntry({...scope,entryKey:'another'}, {},'no-fillable-questions','unknown-handler'),/处理器/);

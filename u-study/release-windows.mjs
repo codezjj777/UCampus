@@ -12,6 +12,10 @@ process.chdir(root);
 if(process.platform!=='win32')throw new Error('Windows 便携包需要在 Windows 上构建。');
 assertRuntime();
 const pkg=JSON.parse(await readFile('package.json','utf8'));
+const lock=JSON.parse(await readFile('package-lock.json','utf8'));
+const productionDependencies=new Set(Object.entries(lock.packages)
+  .filter(([location,entry])=>location.startsWith('node_modules/')&&!entry.dev)
+  .map(([location])=>location));
 const version=process.env.USTUDY_NODE_VERSION||'24.22.2';
 if(!/^\d+\.\d+\.\d+$/.test(version))throw new Error('USTUDY_NODE_VERSION 必须为数字版本号。');
 assertRuntime(version);
@@ -69,9 +73,7 @@ const npmCli=process.env.npm_execpath||path.join(path.dirname(process.execPath),
 execFileSync(process.execPath,[npmCli,'ci','--omit=dev','--ignore-scripts','--no-audit','--no-fund','--cache',path.join(root,'.cache','npm')],{
   cwd:application,windowsHide:true,stdio:'inherit'
 });
-const installed=await readdir(path.join(application,'node_modules'));
-if(installed.some(name=>!['playwright-core','.bin','.package-lock.json'].includes(name)))throw new Error('发现允许范围之外的运行依赖。');
-execFileSync(bundledNode,['--input-type=module','-e',"await import('playwright-core'); await import('./server.mjs'); console.log('便携运行环境加载通过。');"],{
+execFileSync(bundledNode,['--input-type=module','-e',"await import('playwright-core'); await import('linkedom'); await import('./server.mjs'); console.log('便携运行环境加载通过。');"],{
   cwd:application,windowsHide:true,stdio:'inherit'
 });
 
@@ -89,9 +91,11 @@ async function listFiles(directory,prefix=''){
 const files=await listFiles(bundle);
 for(const file of files){
   if(/(?:^|\/)(?:\.runtime|\.cache|\.openai|\.git|__pycache__|tests)(?:\/|$)|\.log$/i.test(file))throw new Error('发布目录包含本地资料：'+file);
+  // Find the innermost package when npm installs a dependency below another package.
+  const dependency=/^u-study\/(node_modules\/(?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/]+)\//.exec(file)?.[1];
   const permitted=releaseFiles.some(source=>'u-study/'+source===file)||
     ['README.md','一键启动.cmd','一键停止.cmd','docs/RELEASING.md','runtime/node.exe','runtime/LICENSE'].includes(file)||
-    file.startsWith('u-study/node_modules/playwright-core/')||file.startsWith('u-study/node_modules/.bin/')||file==='u-study/node_modules/.package-lock.json';
+    productionDependencies.has(dependency)||file.startsWith('u-study/node_modules/.bin/')||file==='u-study/node_modules/.package-lock.json';
   if(!permitted)throw new Error('发布允许名单之外的文件：'+file);
 }
 const filename=`${label}-windows-x64.zip`,zip=path.join(destination,filename);

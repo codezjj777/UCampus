@@ -14,7 +14,7 @@ import {isVideoViewEntry,finishVideoView,dragVideoProgress} from './video-view.m
 import {isAudioViewEntry,finishAudioView,dragAudioProgress} from './audio-view.mjs';
 import {ExerciseLearningSession} from './exercise-learning.mjs';
 import {OralSpeech} from './oral-speech.mjs';
-import {ORAL_HANDLER,isOralRetellEntry} from './oral-activity.mjs';
+import {ORAL_HANDLER,THINKING_AND_SPEAKING_HANDLER,isOralRetellEntry,isThinkingAndSpeakingEntry} from './oral-activity.mjs';
 import {ROLEPLAY_HANDLER,isRoleplayEntry} from './roleplay.mjs';
 import {captureCorrectionAttempt,analyzeCorrectionHistory,correctionPromptFor,protectCorrectionAnswer} from './correction-history.mjs';
 import {VideoFrames,mountVideoFramesFromDOM} from './video-frames.mjs';
@@ -306,7 +306,7 @@ export class Automation {
       await sleep(250,undefined,{signal});
     }while(Date.now()<deadline);
     if(snapshot?.allLocked)throw new Error('目录仍全部显示「已锁定」，必修要求和完成状态尚不可读取。请稍后重新读取，或在来源目录核对学习要求。');
-    throw new Error(snapshot?.loading?'U校园目录仍在加载，请检查网络和登录状态。':'所选单元的目录没有完整载入，请刷新课程目录后重试。');
+    throw Object.assign(new Error(snapshot?.loading?'U校园目录仍在加载，请检查网络和登录状态。':'所选单元的目录没有完整载入，请刷新课程目录后重试。'),{code:'DIRECTORY_NOT_READY'});
   }
   async courseDirectory(course,{signal}={}){
     const cached=this.catalogs.get(course.id);
@@ -361,6 +361,29 @@ export class Automation {
     }
     return this.runtime.control(id,action);
   }
+  async recheckDirectory(id){
+    const task=this.store.data.tasks.find(item=>item.id===id);
+    if(!task?.directoryReviewPending||!['failed','stopped'].includes(task.status)||this.busy())throw Object.assign(new Error('当前任务不能单独回查目录。'),{status:409});
+    return this.operations.run('catalog',async signal=>{
+      this.store.addLog(task,'正在重新核对必修目录。');
+      try{
+        const course=this.store.data.courses.find(item=>item.id===task.courseId);
+        if(!course)throw new Error('未找到原课程，请先同步课程。');
+        const catalog=await this.courseDirectory(course,{signal});
+        await this.navigate(catalog.page,catalog.url,{signal});
+        const directory=await this.prepareDirectory(catalog.page,task.unitId,{signal});
+        const entry=directory.entries.find(item=>item.key===task.entryKey&&item.required);
+        if(!entry)throw new Error('目录中未找到原必修项目，请核对课程与单元。');
+        const summary=summarizeDirectory(directory);
+        task.requiredTotal=summary.required;task.requiredCompleted=summary.completed;
+        if(!entry.completed){this.store.addLog(task,'目录尚未确认此项完成，稍后可再次点击「继续核对」。');return task;}
+        await this.store.forgetManualEntry?.(task,this.store.data.settings);
+        task.manualItems=directory.entries.filter(item=>item.required&&!item.completed).map(item=>[...item.path,item.title].filter((name,i,all)=>!i||name!==all[i-1]).join(' / '));
+        task.status=task.manualItems.length?'partial':'completed';delete task.directoryReviewPending;
+        this.store.addLog(task,`已从目录确认完成：${task.currentEntry}。必修完成 ${summary.completed}/${summary.required}。`);task.currentEntry='';this.store.changed();return task;
+      }catch(error){this.store.addLog(task,`${error.message} 稍后可再次点击「继续核对」。`,'warning');throw error;}
+    },{timeoutMs:90000});
+  }
   async gate(task,signal){return this.runtime.gate(task,signal);}
   async activeFrames(page){
     const frames=[];
@@ -382,16 +405,21 @@ export class Automation {
   async readOralActivity(page){
     if(typeof page.frames!=='function')return null;
     if(!isPlatform(page.url()))throw new Error('口语题课程地址不属于 U校园，尚未检测。');
-    const handler=await currentOralHandler(),found=[],navigations=[];
-    for(const frame of await this.activeFrames(page)){
-      const navigation=await frame.evaluate(readExerciseNavigationFromDOM).catch(()=>null);if(navigation?.known)navigations.push(navigation);
-      const oral=await frame.evaluate(handler.readOralActivityFromDOM).catch(()=>null);if(oral)found.push({...oral,frame,pageURL:page.url(),frameURL:frame.url(),navigation});
+    const handler=await currentOralHandler(),found=[];
+    const frames=await Promise.all((await this.activeFrames(page)).map(async frame=>({frame,navigation:await frame.evaluate(readExerciseNavigationFromDOM).catch(()=>null)})));
+    const navigations=frames.map(item=>item.navigation).filter(nav=>nav?.known);
+    const fallback=navigations.length===1?navigations[0]:null;
+    for(const {frame,navigation:localNavigation} of frames){
+      const navigation=localNavigation?.known?localNavigation:fallback||localNavigation;
+      const thinkingAndSpeaking=navigation?.known&&handler.isThinkingAndSpeakingTitle(navigation.title);
+      const oral=await frame.evaluate(handler.readOralActivityFromDOM,{thinkingAndSpeaking}).catch(()=>null);
+      if(oral)found.push({...oral,frame,pageURL:page.url(),frameURL:frame.url(),navigation});
     }
     if(!found.length)return null;if(found.length!==1)return {...found[0],ready:false,issue:'多个框架同时显示口语任务，尚未录音。'};
-    const oral=found[0];if(!oral.navigation?.known&&navigations.length===1)oral.navigation=navigations[0];oral.key=handler.oralIdentity(oral);return oral;
+    const oral=found[0];oral.key=handler.oralIdentity(oral);return oral;
   }
   async completeOralActivity(task,page,oral,settings,signal){
-    this.oralSpeech ||= new OralSpeech(this.store.directory||'.runtime');
+    if(!oral.rows)this.oralSpeech ||= new OralSpeech(this.store.directory||'.runtime');
     return (await currentOralHandler()).runOralActivity(this,task,page,oral,settings,signal);
   }
   async readQuestions(page,settings){
@@ -447,9 +475,12 @@ export class Automation {
       const result=await advanceVocabularyCards({initial:snapshot,signal,checkpoint:()=>this.gate(task,signal),
         read:async()=>{const fresh=await this.readVocabulary(page);if(fresh)this.assertVocabularyEntry(task,page,fresh);return fresh;},
         click:async current=>{
-          await this.gate(task,signal);const fresh=await this.readVocabulary(page);this.assertVocabularyEntry(task,page,fresh);
-          if(!fresh.ready||fresh.binding!==current.binding||fresh.key!==current.key||!fresh.selector)throw new Error('点击前词卡已变化，尚未继续翻动。');
-          await fresh.frame.locator(fresh.selector).click({timeout:5000});
+          const actions=await currentLessonActions();
+          await this.withStudyNoticeRecovery(task,page,signal,()=>actions.performControlAction(this,current.frame,'nextWord',current.selector,async()=>{
+            const fresh=await this.readVocabulary(page);this.assertVocabularyEntry(task,page,fresh);
+            if(!fresh.ready||fresh.frame!==current.frame||fresh.binding!==current.binding||fresh.key!==current.key||!fresh.selector)throw new Error('点击前词卡已变化，尚未继续翻动。');
+            await fresh.frame.locator(fresh.selector).click({timeout:3000});
+          },{signal,checkpoint:()=>this.gate(task,signal)}));
         },
         onProgress:current=>{if(current.current!==logged&&(logged<0||current.current%10===0||current.current===current.total)){logged=current.current;this.store.addLog(task,`词卡学习：${entryTitle(task)} · ${current.current}/${current.total}。`);}},...options});
       this.store.addLog(task,`已确认词卡结束页：全部 ${result.total} 个词条已浏览，正在回查必修目录。`);
@@ -488,7 +519,28 @@ export class Automation {
     const routeUnit=page.url().match(/\/courseware\/([^/?#]+)/)?.[1];if(routeUnit&&routeUnit!==task.unitId.replace(/^id-/,'').replace(/-tab$/,''))throw new Error(`${label}进入了其他单元，已停止处理。`);
   }
   async completeVideoView(task,page,snapshot,settings,signal,options={}){
-    return this.completeMediaView(task,page,snapshot,settings,signal,'video',options);
+    const result=await this.completeMediaView(task,page,snapshot,settings,signal,'video',options);
+    if(!result.videoDone)return result;
+    const {navigation,pageURL,binding}=snapshot;
+    result.videoPage={navigation,pageURL,signature:binding};
+    const hasNextPage=nav=>nav.hasNextQuestion||nav.progress>0&&nav.progress<100;
+    if(!hasNextPage(navigation)){
+      this.store.addLog(task,`视频页的题目进度为${navigation.progress==null?'未知':navigation.progress+'%'}，${navigation.hasNextQuestion?'页脚有「下一题」':'未识别到唯一的页脚「下一题」'}，正在核对目录。`);
+      return result;
+    }
+    const beforeClick=async()=>{
+      const fresh=await this.readVideoView(page,task,settings);
+      if(!fresh?.ready||!fresh.ended||fresh.binding!==binding||!hasNextPage(fresh.navigation))throw new Error('当前视频页已变化，请核对后续题目。');
+    };
+    try{
+      if(await this.action(snapshot.frame,'next',settings.nextSelector,{signal,checkpoint:()=>this.gate(task,signal),beforeClick})){
+        this.store.addLog(task,'视频播放结束，已点击「下一题」，正在识别同一项目的后续题目。');
+        return {...result,nextPage:true,snapshot:result.videoPage,signature:binding};
+      }
+      return {...result,review:true,message:'视频播放结束，当前项目还有后续页面。请在课程页点击「下一题」，然后点击「继续核对」。'};
+    }catch(error){
+      signal.throwIfAborted();return {...result,review:true,message:`${error.message} 请进入本项目的后续题页，然后点击「继续核对」。`};
+    }
   }
   async completeAudioView(task,page,snapshot,settings,signal,options={}){
     return this.completeMediaView(task,page,snapshot,settings,signal,'audio',options);
@@ -542,7 +594,7 @@ export class Automation {
             await drag(page,position.frame,position,target,{signal,checkpoint});
           });
         },
-        onProgress:phase=>this.store.addLog(task,{seeking:`正在将${label}进度条拖至结束前约 1 秒，随后开始播放。`,seeked:'已核对进度条位置，正在点击播放。','play-clicked':`已点击${label}播放按钮，正在核对实际播放状态。`,playing:`已确认${label}从末尾开始播放，正在等待自然结束。`,'waiting-end':'正在等待播放器的自然结束状态。','resuming-end':'检测到音频在末尾意外暂停，正在从当前位置继续播放。',resumed:'已确认音频继续播放，正在等待自然结束。',ended:`已确认${label}自然播放结束，正在回查必修目录。`}[phase]),...options});
+        onProgress:phase=>this.store.addLog(task,{seeking:`正在将${label}进度条拖至结束前约 1 秒，随后开始播放。`,seeked:'已核对进度条位置，正在点击播放。','play-clicked':`已点击${label}播放按钮，正在核对实际播放状态。`,playing:`已确认${label}从末尾开始播放，正在等待自然结束。`,'waiting-end':'正在等待播放器的自然结束状态。','resuming-end':'检测到音频在末尾意外暂停，正在从当前位置继续播放。',resumed:'已确认音频继续播放，正在等待自然结束。',ended:`已确认${label}自然播放结束。`}[phase]),...options});
       return {[kind==='audio'?'audioDone':'videoDone']:true,duration:result.duration};
     }catch(error){
       try{const fresh=await read();if(fresh?.binding===binding&&!fresh.paused&&!fresh.ended)await setPlaying(false,{cleanup:true});}catch{}
@@ -687,8 +739,9 @@ export class Automation {
         }
         if(snapshot.oralActivity){
           if(solve)throw new Error('口语检测只读取题目和原文；生成录音请启动对应答题任务。');
-          const handler=await currentOralHandler(),source=await handler.loadOralStory(this,task,page,snapshot.oralActivity,signal);
           const {frame,pageURL,frameURL,navigation,key,audio,...oral}=snapshot.oralActivity;
+          if(oral.rows)return {ready:oral.ready,kind:'oral',written:false,submitted:false,recorded:false,media:[],questions:[],oral,logs:task.logs.map(log=>log.message)};
+          const handler=await currentOralHandler(),source=await handler.loadOralStory(this,task,page,snapshot.oralActivity,signal);
           return {ready:true,kind:'oral',written:false,submitted:false,recorded:false,media:[],questions:[],oral:{...oral,recordingKey:handler.oralRecordingIdentity(snapshot.oralActivity),context:source.context,sourceTitle:source.sourceTitle,audio:(audio||[]).map(({duration,readyState,paused})=>({duration,readyState,paused}))},logs:task.logs.map(log=>log.message)};
         }
         if(snapshot.discussion){
@@ -986,8 +1039,8 @@ export class Automation {
   assertEntryPage(page,url,snapshot){
     if(page.url()!==url||snapshot?.pageURL&&snapshot.pageURL!==url||snapshot?.frameURL&&snapshot.frame.url()!==snapshot.frameURL||snapshot?.frames?.some(item=>item.frame.isDetached?.()||item.frame.url()!==item.url))throw new Error('目录项目已切换，已停止填答，请重新启动任务。');
   }
-  async answerEntry(task,page,settings,signal){
-    const submittedAnswers=new Set(),visited=new Set(),history=[];let initialSnapshot,correction,entryURL,attempt=0,pages=0,oralDone=false;
+  async answerEntry(task,page,settings,signal,initialSnapshot){
+    const submittedAnswers=new Set(),visited=new Set(),history=[];let correction,entryURL,attempt=0,pages=0,oralDone=false;
     for(;;){
       const result=await this.answerEntryAttempt(task,page,settings,signal,{initialSnapshot,correction,submittedAnswers});
       oralDone ||= result.oralDone===true;if(oralDone)result.oralDone=true;
@@ -1006,6 +1059,7 @@ export class Automation {
         else{
           if(visited.has(next.snapshot.signature))return {...result,review:true,message:'下一题重复返回已经处理的页面，已停止重复填写；本项目仍需核对。'};
           initialSnapshot=next.snapshot;
+          if(result.videoPage)await this.beginExerciseLearning(task,page,settings);
           this.store.addLog(task,`已确认仍在同一目录项目，继续填写第 ${pages+1} 页。`);
           continue;
         }
@@ -1288,6 +1342,21 @@ export class Automation {
       const summary=summarizeDirectory(directory);task.requiredTotal=summary.required;task.requiredCompleted=summary.completed;this.store.changed();return directory;
     });
   }
+  async verifyTaskDirectory(task,catalog,signal){
+    let retried=false;
+    for(;;){
+      try{return await this.refreshTaskDirectory(task,catalog,signal);}
+      catch(error){
+        signal?.throwIfAborted();
+        if(error.code!=='DIRECTORY_NOT_READY'&&!/U校园页面加载超时|登录已失效/.test(error.message))throw error;
+        if(!retried&&error.code==='DIRECTORY_NOT_READY'){
+          retried=true;this.store.addLog(task,'目录尚未载入，正在重新读取目录。');continue;
+        }
+        task.status='review';this.store.addLog(task,`${error.message} 请在课程窗口核对后点击「继续核对」，只重试目录读取。`,'warning');
+        await this.gate(task,signal);
+      }
+    }
+  }
   async finishExerciseSummary(task,page,feedback,signal){
     if(!submittedSummary(feedback)||!feedback.navigationKey||!entryTitle(task))return false;
     let title;try{title=JSON.parse(feedback.navigationKey)[2];}catch{return false;}
@@ -1307,7 +1376,7 @@ export class Automation {
     if(feedback.failed)return {feedback};
     let submitted=submittedSummary(feedback);const limit=feedback.summary||vocabularyComplete||videoComplete||audioComplete||oralComplete||discussionComplete?Math.max(1,Math.min(attempts,6)):1;let directory,matched,finished=false;
     for(let attempt=0;attempt<limit;attempt++){
-      await this.gate(task,signal);directory=await this.refreshTaskDirectory(task,catalog,signal);
+      await this.gate(task,signal);directory=await this.verifyTaskDirectory(task,catalog,signal);
       matched=directory.entries.find(item=>item.key===entry.key&&item.required);
       if(!matched)throw new Error('提交后目录项目发生变化，已停止自动切换。');
       if(feedback.summary&&!submitted&&!finished){
@@ -1327,7 +1396,7 @@ export class Automation {
       if(attempt===0&&vocabularyComplete)this.store.addLog(task,'词卡已显示学习结束，目录仍在更新，正在自动回查，不再重复翻动。');
       if(attempt===0&&videoComplete)this.store.addLog(task,'视频已自然播放结束，目录仍在更新，正在自动回查，不再重复播放。');
       if(attempt===0&&audioComplete)this.store.addLog(task,'音频已自然播放结束，目录仍在更新，正在自动回查，不再重复播放。');
-      if(attempt===0&&oralComplete)this.store.addLog(task,'口语录音已保存并核对，目录仍在更新，正在自动回查，不再重复录音。');
+      if(attempt===0&&oralComplete)this.store.addLog(task,'口语录音操作已结束，目录仍在更新，正在自动回查，不再重复录音。');
       if(attempt+1<limit)await sleep(delayMs,undefined,{signal});
     }
     return {directory,matched,feedback,finished};
@@ -1347,19 +1416,23 @@ export class Automation {
       await this.gate(task,signal);task.status='running';task.entryKey=entry.key;task.currentEntry=[...entry.path,entry.title].filter((name,index,all)=>index===0||name!==all[index-1]).join(' / ');
       this.store.addLog(task,`必修 ${i+1}/${queue.length} · ${task.currentEntry}`);
       const remembered=this.store.findManualEntry?.(task,settings);
-      const vocabularyEntry=isVocabularyEntry(task),roleplayEntry=isRoleplayEntry(task),oralEntry=isOralRetellEntry(task)||remembered?.reason==='oral-only',retryRemembered=!!task.oralReplacement||(roleplayEntry?remembered?.handler!==ROLEPLAY_HANDLER:vocabularyEntry?remembered?.handler!==VOCABULARY_HANDLER:oralEntry?remembered?.handler!==ORAL_HANDLER:remembered?.reason==='no-fillable-questions'&&remembered.handler!==QUESTION_CONTROLS_HANDLER);
+      const vocabularyEntry=isVocabularyEntry(task),roleplayEntry=isRoleplayEntry(task),thinkingEntry=isThinkingAndSpeakingEntry(task),oralEntry=isOralRetellEntry(task)||remembered?.reason==='oral-only';
+      const entryHandler=roleplayEntry?ROLEPLAY_HANDLER:vocabularyEntry?VOCABULARY_HANDLER:thinkingEntry?THINKING_AND_SPEAKING_HANDLER:oralEntry?ORAL_HANDLER:QUESTION_CONTROLS_HANDLER;
+      const retryRemembered=!!task.oralReplacement||remembered?.handler!==entryHandler&&(entryHandler!==QUESTION_CONTROLS_HANDLER||remembered?.reason==='no-fillable-questions');
       if(remembered&&!retryRemembered){
         if(!task.manualItems.includes(task.currentEntry))task.manualItems.push(task.currentEntry);
         this.store.addLog(task,`已跳过已标记手动项目：${task.currentEntry}。未打开题页或重复识别，仍需手动完成。`);
         continue;
       }
-      if(remembered)this.store.addLog(task,roleplayEntry?'该项目此前被标记为手动处理；新版本已支持 A 角色逐句对话，本次重新识别。':vocabularyEntry?'该词卡项目此前被标记为手动处理；新版本已支持词卡翻页，本次重新识别。':oralEntry?'该项目此前被标记为手动处理；新版本已支持口语复述录音，本次重新识别一次。':'该项目此前被标记为无作答内容；新版本已支持纯音频、讨论板等页面，本次重新识别一次。');
+      if(remembered)this.store.addLog(task,roleplayEntry?'该项目此前被标记为手动处理；新版本已支持 A 角色逐句对话，本次重新识别。':vocabularyEntry?'该词卡项目此前被标记为手动处理；新版本已支持词卡翻页，本次重新识别。':thinkingEntry?'该项目此前被标记为手动处理。现已支持 Thinking and speaking 录音，本次重新识别。':oralEntry?'该项目此前被标记为手动处理；新版本已支持口语复述录音，本次重新识别一次。':'该项目此前被标记为无作答内容；新版本已支持纯音频、讨论板等页面，本次重新识别一次。');
       if(i>0)directory=await this.refreshTaskDirectory(task,catalog,signal);
       const page=await this.openRequiredEntry(task,catalog,directory,entry,signal);if(!page){await this.store.forgetManualEntry?.(task,settings);continue;}
       await this.beginExerciseLearning(task,page,settings);
       let result=await this.answerEntry(task,page,settings,signal);
+      if(result.vocabularyDone){task.directoryReviewPending=true;this.store.changed();}
       if(result.manual){
-        const mark=result.rememberable===false?null:await this.store.rememberManualEntry?.(task,settings,result.reason||'no-fillable-questions',roleplayEntry?ROLEPLAY_HANDLER:vocabularyEntry?VOCABULARY_HANDLER:oralEntry||result.reason==='oral-only'?ORAL_HANDLER:QUESTION_CONTROLS_HANDLER);
+        const markHandler=entryHandler===QUESTION_CONTROLS_HANDLER&&result.reason==='oral-only'?ORAL_HANDLER:entryHandler;
+        const mark=result.rememberable===false?null:await this.store.rememberManualEntry?.(task,settings,result.reason||'no-fillable-questions',markHandler);
         if(!task.manualItems.includes(task.currentEntry))task.manualItems.push(task.currentEntry);
         this.store.addLog(task,mark?`已标记待手动处理：${task.currentEntry}。没有可自动填答内容，后续将从目录直接跳过。`:`待手动处理：${task.currentEntry}。页面已载入，但没有支持自动填写的题目。`);
         const released=await this.pages.release(page);
@@ -1373,6 +1446,16 @@ export class Automation {
           const closed=()=>new Error('课程窗口已关闭，请重新打开课程后启动任务；上方已记录停止原因。');
           if(page.isClosed?.())throw closed();
           await this.gate(task,signal);
+          if(result.videoPage){
+            const current=await this.readQuestions(page,settings);
+            if(current?.questions?.length&&canContinueExercise(result.videoPage,current,task)){
+              this.store.addLog(task,'已识别到同一视频项目的后续题目，继续处理当前页。');
+              await this.beginExerciseLearning(task,page,settings);
+              result=await this.answerEntry(task,page,settings,signal,current);
+              review=result.review;message=result.message;
+              if(review)continue;
+            }
+          }
         }
         if(task.oralRetryRequested){
           delete task.oralRetryRequested;const previousReview=task.oralReview;delete task.oralReview;
@@ -1386,6 +1469,7 @@ export class Automation {
         if(feedback.failed){review=true;message=`${describeExerciseFailure(feedback)}请在「返回修改」中检查客观题，修改并提交后点击「继续核对」。`;continue;}
         directory=outcome.directory;const matched=outcome.matched;
         if(matched.completed){
+          delete task.directoryReviewPending;
           await this.store.forgetManualEntry?.(task,settings);
           this.store.addLog(task,`已从目录确认完成：${task.currentEntry}`);
           const learning=this.learningSessions.get(task.id);
@@ -1399,7 +1483,7 @@ export class Automation {
         review=true;message=result.audioDone?'音频已自然播放结束，但多次回查目录仍未确认完成；已保留音频页，请稍后点击「继续核对」刷新，不再重复播放。':result.videoDone?'视频已自然播放结束，但多次回查目录仍未确认完成；已保留视频页，请稍后点击「继续核对」刷新，不再重复播放。':result.vocabularyDone?'词卡已显示学习结束，但多次回查目录仍未确认完成；已保留词卡页，请稍后点击「继续核对」刷新，不再重复翻动。':submittedSummary(feedback)?'U校园已记录本题全部作答，但多次回查目录仍未确认完成；本题不会重复生成或提交。请核对本板块是否还有未完成练习，或稍后点击「继续核对」刷新状态。':result.message||'目录尚未显示当前项目已完成，请在 U校园确认提交后点击「继续核对」。';
       }
     }
-    directory=await this.refreshTaskDirectory(task,catalog,signal);
+    directory=await this.verifyTaskDirectory(task,catalog,signal);
     const remaining=directory.entries.filter(entry=>entry.required&&!entry.completed);
     task.manualItems=remaining.map(entry=>[...entry.path,entry.title].filter((name,index,all)=>index===0||name!==all[index-1]).join(' / '));
     task.status=remaining.length?'partial':'completed';task.currentEntry='';

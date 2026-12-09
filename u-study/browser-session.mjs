@@ -3,30 +3,66 @@ import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright-core';
 
-// context.newPage() creates a foreground target and can raise the native
-// browser window even without Page.bringToFront. Use an explicitly unfocused
-// target in the same context, and bind it through public Playwright/CDP APIs.
-export async function createBackgroundPage(context,{timeoutMs=10000}={}){
+// Bind the Chromium target to its Playwright page without raising a window.
+async function createUnfocusedPage(context,{timeoutMs=10000,signal,newWindow=false}={}){
+  signal?.throwIfAborted();
   const previous=new Set(context.pages()),anchor=[...previous].find(page=>!page.isClosed());
-  if(!anchor||typeof context.newCDPSession!=='function')throw new Error('后台课程窗口尚未就绪，请先打开 U校园登录窗口。');
+  if(!anchor||typeof context.newCDPSession!=='function')throw new Error('浏览器窗口尚未就绪，请先打开平台登录窗口。');
   const session=await context.newCDPSession(anchor);let targetId,created;
   try{
     const {targetInfo}=await session.send('Target.getTargetInfo');
-    ({targetId}=await session.send('Target.createTarget',{url:'about:blank#ustudy-background-'+randomUUID(),background:true,focus:false,...(targetInfo.browserContextId?{browserContextId:targetInfo.browserContextId}:{})}));
+    ({targetId}=await session.send('Target.createTarget',{url:'about:blank#ustudy-background-'+randomUUID(),newWindow,background:true,focus:false,...(targetInfo.browserContextId?{browserContextId:targetInfo.browserContextId}:{})}));
     const deadline=Date.now()+timeoutMs;
     while(Date.now()<deadline){
+      signal?.throwIfAborted();
       for(const page of context.pages()){
         if(previous.has(page)||page.isClosed())continue;
         let probe;
         try{probe=await context.newCDPSession(page);const {targetInfo}=await probe.send('Target.getTargetInfo');if(targetInfo.targetId===targetId){created=page;return page;}}
         finally{await probe?.detach().catch(()=>{});}
       }
-      await sleep(30);
+      await sleep(30,undefined,{signal});
     }
-    throw new Error('后台课程标签页创建超时，尚未改用会抢占前台的创建方式。');
+    throw new Error(newWindow?'浏览器窗口创建超时。':'后台课程标签页创建超时。');
   }finally{
     if(targetId&&!created)await session.send('Target.closeTarget',{targetId}).catch(()=>{});
     await session.detach().catch(()=>{});
+  }
+}
+
+export function createBackgroundPage(context,options){
+  return createUnfocusedPage(context,options);
+}
+
+export function createBrowserWindow(context,{signal}={}){
+  signal?.throwIfAborted();
+  if(!context.pages().some(page=>!page.isClosed()))return context.newPage();
+  return createUnfocusedPage(context,{signal,newWindow:true});
+}
+
+export async function browserWindowId(page){
+  const session=await page.context().newCDPSession(page);
+  try{
+    const {windowId}=await session.send('Browser.getWindowForTarget');
+    return windowId;
+  }finally{await session.detach().catch(()=>{});}
+}
+
+export async function createTabInBrowserWindow(anchor,{signal}={}){
+  signal?.throwIfAborted();
+  const windowId=await browserWindowId(anchor);
+  const url='about:blank#ustudy-tab-'+randomUUID();
+  const [page]=await Promise.all([
+    anchor.waitForEvent('popup',{predicate:tab=>tab.url()===url,timeout:5000}),
+    anchor.evaluate(href=>{window.open(href,'_blank');},url)
+  ]);
+  try{
+    signal?.throwIfAborted();
+    if(await browserWindowId(page)!==windowId)throw new Error('浏览器未能在原窗口打开新标签页。');
+    return page;
+  }catch(error){
+    await page.close().catch(()=>{});
+    throw error;
   }
 }
 

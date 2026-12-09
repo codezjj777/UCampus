@@ -7,20 +7,29 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css">
   <script src="core.js" defer></script><script src="service.js" defer></script><script src="task-view.js" defer></script><script src="app.js" defer></script>
   <link rel="stylesheet" href="study-time.css"><script src="study-time.js" defer></script>
+  <script src="chaoxing.js" defer></script>
 </head>
-<body>
+<body data-platform="ucampus">
   <div class="app-shell">
     <aside class="sidebar">
-      <a class="brand" href="#courses" aria-label="U Study 首页"><span class="brand-mark">u<span>•</span></span><span>U Study<small>让学习，简单一点</small></span></a>
+      <div class="brand"><span class="brand-mark">u<span>•</span></span><span>U Study<small>让学习，简单一点</small></span></div>
+      <div class="platform-switch" role="group" aria-label="切换学习平台">
+        <button type="button" data-select-platform="ucampus" aria-pressed="true">U校园</button>
+        <button type="button" data-select-platform="chaoxing" aria-pressed="false">学习通</button>
+      </div>
       <div class="nav-label">学习空间</div>
-      <nav aria-label="主导航">
+      <nav aria-label="主导航" data-platform-only="ucampus">
         <button class="nav-item active" data-view="courses"><i data-icon="grid"></i>我的课程<span id="nav-count">4</span></button>
         <button class="nav-item" data-view="tasks"><i data-icon="sparkles"></i>自动答题<span class="nav-dot" id="task-dot" hidden></span></button>
       </nav>
-      <div class="sidebar-tip"><div class="tip-icon"><i data-icon="leaf"></i></div><h3>少一点繁琐，多一点专注。</h3><p>课程与答题，一处管理。<br>把时间留给更重要的事。</p><button class="text-button" data-action="connect">连接 U校园 <span>↗</span></button></div>
+      <nav aria-label="学习通导航" data-platform-only="chaoxing">
+        <button class="nav-item active" data-cx-view="courses" aria-current="page" aria-controls="chaoxing-courses" title="我的课程"><i data-icon="grid"></i>我的课程<span id="chaoxing-count" hidden></span></button>
+        <button class="nav-item" data-cx-view="tasks" aria-controls="chaoxing-tasks" title="自动答题"><i data-icon="sparkles"></i>自动答题</button>
+      </nav>
+      <div class="sidebar-tip" data-platform-only="ucampus"><div class="tip-icon"><i data-icon="leaf"></i></div><h3>少一点繁琐，多一点专注。</h3><p>课程与答题，一处管理。<br>把时间留给更重要的事。</p><button class="text-button" data-action="connect">连接 U校园 <span>↗</span></button></div>
       <div class="sidebar-bottom"><button class="nav-item" data-action="settings"><i data-icon="settings"></i>答题设置</button><button class="nav-item exit-button" id="safe-exit" type="button" data-action="shutdown" title="保存任务并关闭后台程序"><i data-icon="power"></i>安全退出</button><div class="local-profile"><span class="avatar">U</span><div><strong>我的学习空间</strong><small>独立本地程序 · 无需扩展</small></div><span class="status-dot"></span></div><div class="app-build" id="app-build" aria-label="版本信息"><span id="app-version">版本 —</span><span>最后修改 <time id="app-modified">—</time></span></div></div>
     </aside>
-    <div class="workspace">
+    <div class="workspace" data-platform-only="ucampus">
       <header class="topbar"><div class="breadcrumb">学习空间 <span>/</span> <strong id="breadcrumb-current">我的课程</strong></div><div class="topbar-actions"><span id="connection-state" class="connection-pill"><span class="status-dot amber"></span>演示模式</span><button class="icon-button" data-action="help" aria-label="使用帮助"><i data-icon="help"></i></button><span class="top-avatar">U</span></div></header>
       <main id="main-content">
         <div id="system-status" class="system-status" role="status" aria-live="polite" hidden></div>
@@ -33,13 +42,111 @@
             <aside class="right-rail"><section class="quick-start"><span class="mini-eyebrow">QUICK START</span><div class="quick-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="floating-spark"><i data-icon="sparkles"></i></div><span class="small-star">✦</span><span class="small-star second">✧</span></div><h2>答题，轻松一步。</h2><p>选择课程，匹配题库。<br>让重复操作自动完成。</p><button class="button dark" data-view="tasks">开始自动答题 <i data-icon="arrow-right"></i></button><span class="quick-foot"><i data-icon="shield"></i>连接已登录页面 · 密码不离开 U校园</span></section><section class="activity-panel"><div class="panel-title"><h3>最近动态</h3><span>最近 5 条</span></div><div id="recent-activity"></div></section><div class="rail-note"><i data-icon="heart"></i><span>按自己的节奏，慢慢向前。</span></div></aside>
           </div>
         </section>
-        <section id="tasks-view" class="view" hidden><div class="page-heading"><div><div class="eyebrow">LESS CLICKING, MORE CLARITY</div><h1>自动答题<span class="heading-dot">.</span></h1><p>选一门课程，把重复的填答交给工作台。</p></div><button class="button secondary" data-action="settings"><i data-icon="settings"></i>答题设置</button></div><div id="tasks-banner" class="demo-notice"></div><div class="task-workspace"><section class="task-config panel"><div class="panel-title"><h2>新建答题任务</h2><span class="subtle-tag">01 — 课程与单元</span></div><label class="field-label" for="task-course">选择课程</label><select id="task-course"></select><div id="task-course-preview"></div><div class="unit-field-heading"><label class="field-label" for="task-unit">选择单元</label><button class="text-button" id="load-units" type="button">读取目录</button></div><select id="task-unit" disabled><option value="">请先读取课程目录</option></select><p class="form-hint" id="task-unit-summary" role="status">按目录逐项处理必修内容，跳过选修和已完成项目。</p><details id="directory-preview" class="directory-preview" hidden><summary>目录明细</summary><div id="directory-preview-content"></div></details><div class="task-source"><span class="square-icon"><i data-icon="database"></i></span><div><strong>优先匹配本地题库</strong><p id="bank-count-label">已准备演示题库</p></div><button class="text-button" data-action="settings">管理</button></div><div class="setting-summary"><span>未匹配题目</span><strong>停止并提示</strong></div><div class="setting-summary"><span>口语录音</span><strong id="oral-mode-summary">短录音 · 5 秒</strong></div><div class="setting-summary"><span>提交方式</span><strong id="submit-summary">填答后等待确认</strong></div><button class="button primary full-width" id="start-task"><i data-icon="play"></i>开始自动答题</button><p class="form-hint" id="task-hint">演示任务在本地运行，不会影响 U校园课程。</p></section><section class="task-live panel"><div class="panel-title"><h2>任务进度</h2><span class="subtle-tag" id="task-status-label">等待开始</span></div><div id="task-live-content"></div></section></div><section class="panel task-history"><div class="panel-title"><h2>任务记录</h2><span>保存在本机工作台</span></div><div id="task-history-list"></div></section></section>
+        <section id="tasks-view" class="view" hidden><div class="page-heading"><div><div class="eyebrow">LESS CLICKING, MORE CLARITY</div><h1>自动答题<span class="heading-dot">.</span></h1><p>选一门课程，把重复的填答交给工作台。</p></div><button class="button secondary" data-action="settings"><i data-icon="settings"></i>答题设置</button></div><div id="tasks-banner" class="demo-notice"></div><div class="task-workspace"><section class="task-config panel"><div class="panel-title"><h2>新建答题任务</h2><span class="subtle-tag">01 — 课程与单元</span></div><label class="field-label" for="task-course">选择课程</label><select id="task-course"></select><div id="task-course-preview"></div><div class="unit-field-heading"><label class="field-label" for="task-unit">选择单元</label><button class="text-button" id="load-units" type="button">读取目录</button></div><select id="task-unit" disabled><option value="">请先读取课程目录</option></select><p class="form-hint" id="task-unit-summary" role="status">按目录逐项处理必修内容，跳过选修和已完成项目。</p><button type="button" class="text-button" id="directory-login" data-action="open-platform" hidden>打开 U校园登录窗口</button><details id="directory-preview" class="directory-preview" hidden><summary>目录明细</summary><div id="directory-preview-content"></div></details><div class="task-source"><span class="square-icon"><i data-icon="database"></i></span><div><strong>优先匹配本地题库</strong><p id="bank-count-label">已准备演示题库</p></div><button class="text-button" data-action="settings">管理</button></div><div class="setting-summary"><span>未匹配题目</span><strong>停止并提示</strong></div><div class="setting-summary"><span>口语录音</span><strong id="oral-mode-summary">短录音 · 5 秒</strong></div><div class="setting-summary"><span>提交方式</span><strong id="submit-summary">填答后等待确认</strong></div><button class="button primary full-width" id="start-task"><i data-icon="play"></i>开始自动答题</button><p class="form-hint" id="task-hint">演示任务在本地运行，不会影响 U校园课程。</p></section><section class="task-live panel"><div class="panel-title"><h2>任务进度</h2><span class="subtle-tag" id="task-status-label">等待开始</span></div><div id="task-live-content"></div></section></div><section class="panel task-history"><div class="panel-title"><h2>任务记录</h2><span>保存在本机工作台</span></div><div id="task-history-list"></div></section></section>
         <footer class="page-footer"><span>U Study <span class="footer-divider">/</span> 更轻巧的学习工作台</span><span>独立工具 · 非 U校园官方产品 <span class="version">v1.0</span></span></footer>
+      </main>
+    </div>
+    <div class="workspace" data-platform-only="chaoxing">
+      <header class="topbar">
+        <div class="breadcrumb">学习通 <span>/</span> <strong id="chaoxing-breadcrumb">我的课程</strong></div>
+        <button type="button" class="button secondary small" data-action="settings"><i data-icon="settings"></i>答题设置</button>
+      </header>
+      <main>
+        <section class="view" id="chaoxing-courses" aria-labelledby="chaoxing-courses-title">
+          <div class="page-heading"><div><h1 id="chaoxing-courses-title">我的课程<span class="heading-dot">.</span></h1><p>查看学习通课程，选择一门课程进入作业或考试。</p></div>
+            <div class="cx-sync-controls">
+              <button class="button primary" id="chaoxing-sync"><i data-icon="refresh"></i>同步课程</button>
+              <button class="button secondary" id="chaoxing-stop-sync" hidden>停止同步</button>
+            </div></div>
+          <p id="chaoxing-course-status" role="status" class="form-hint"></p>
+          <progress id="chaoxing-scan-progress" class="cx-scan-progress" aria-label="课程明细扫描进度" hidden></progress>
+          <details id="chaoxing-assessments" class="cx-assessment-overview" open hidden>
+            <summary>作业与考试 <span id="chaoxing-assessment-counts" aria-live="polite"></span></summary>
+            <div id="chaoxing-assessment-filters" class="cx-assessment-filters" role="group" aria-label="筛选作业与考试">
+              <label>科目 <select id="chaoxing-assessment-course"><option value="">全部科目</option></select></label>
+              <label>类型 <select id="chaoxing-assessment-type"><option value="">全部类型</option><option value="homework">作业</option><option value="exams">考试</option></select></label>
+              <label>状态 <select id="chaoxing-assessment-status"><option value="">全部状态</option><option value="pending">未完成</option><option value="complete">已完成</option><option value="unknown">状态未确认</option></select></label>
+            </div>
+            <div id="chaoxing-batch-tools" class="cx-batch-tools" hidden>
+              <div class="cx-selection">
+                <label><input id="chaoxing-select-visible" type="checkbox"> 全选当前筛选</label>
+                <span id="chaoxing-selected-count" aria-live="polite">已选 0 项</span>
+                <button type="button" class="text-button" id="chaoxing-clear-selection" disabled>清空选择</button>
+              </div>
+              <div class="cx-batch-actions">
+                <button type="button" class="button primary small" id="chaoxing-run-selection" title="逐项填答，提交方式沿用答题设置" disabled>批量自动答题</button>
+                <button type="button" class="button secondary small" id="chaoxing-skip-item" hidden>跳过此项</button>
+                <button type="button" class="button secondary small" id="chaoxing-stop-selection" hidden>停止批量答题</button>
+              </div>
+            </div>
+            <p id="chaoxing-batch-status" class="cx-batch-status" role="status" hidden></p>
+            <div id="chaoxing-assessment-table" class="cx-assessment-scroll" role="region" aria-label="作业与考试列表" tabindex="0" hidden>
+              <table class="cx-assessment-table" role="table" aria-label="作业与考试汇总">
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th scope="col" role="columnheader" class="cx-assessment-choice">选择</th>
+                    <th scope="col" role="columnheader">科目</th><th scope="col" role="columnheader">类型</th>
+                    <th scope="col" role="columnheader">名称</th><th scope="col" role="columnheader">状态</th>
+                    <th scope="col" role="columnheader" aria-sort="ascending"><button type="button" id="chaoxing-deadline-sort" title="未完成优先，组内按截止时间排序">截止时间（北京时间） <span id="chaoxing-deadline-direction">升序</span></button></th>
+                    <th scope="col" role="columnheader">剩余时间</th>
+                  </tr>
+                </thead>
+                <tbody id="chaoxing-assessment-rows" role="rowgroup"></tbody>
+              </table>
+            </div>
+            <p id="chaoxing-assessment-empty" class="cx-assessment-empty" hidden></p>
+            <details id="chaoxing-batch-report" class="cx-scan-report" open hidden>
+              <summary>批量答题结果</summary>
+              <ul id="chaoxing-batch-log"></ul>
+            </details>
+            <details id="chaoxing-scan-report" class="cx-scan-report" hidden>
+              <summary>扫描明细</summary>
+              <ul id="chaoxing-scan-log"></ul>
+            </details>
+          </details>
+          <div class="section-toolbar"><strong>全部课程</strong><div class="list-tools"><button class="text-button" id="chaoxing-catalog" hidden>打开作业查看窗口</button><label class="search-field"><i data-icon="search"></i><input type="search" id="chaoxing-search" aria-label="搜索学习通课程" placeholder="搜索课程名称…"></label></div></div>
+          <div class="course-grid" id="chaoxing-grid"></div>
+          <template id="chaoxing-card">
+            <article class="course-card cx-course-card">
+              <div class="course-body">
+                <div class="course-group" hidden><strong></strong><span></span></div>
+                <h2></h2>
+                <div class="cx-course-progress"></div>
+                <details class="cx-assessment-details"><summary>作业与考试明细</summary><div class="cx-assessment-lists"></div></details>
+                <div class="cx-progress-actions"><button type="button" class="text-button" data-cx-refresh>刷新进度</button></div>
+                <div class="course-actions">
+                  <button type="button" class="button primary" data-cx-answer>自动答题</button>
+                  <button type="button" class="detail-button" data-cx-open>查看作业 <span aria-hidden="true">→</span></button>
+                </div>
+              </div>
+            </article>
+          </template>
+          <div class="empty-state" id="chaoxing-empty"><i data-icon="book"></i><h3 id="chaoxing-empty-title">尚未同步学习通课程</h3><p>在学习通打开「我学的课」，回到这里同步当前列表。</p><button class="button secondary" id="chaoxing-home">打开作业查看窗口</button></div>
+        </section>
+        <section class="view" id="chaoxing-tasks" aria-labelledby="chaoxing-title" hidden>
+          <div class="page-heading"><div><h1 id="chaoxing-title">自动答题<span class="heading-dot">.</span></h1><p>在学习通打开要处理的作业或试卷，从第一页开始填答。</p></div></div>
+          <div class="task-workspace">
+            <section class="panel task-config">
+              <div class="panel-title"><h2>新建答题任务</h2></div>
+              <label class="field-label" for="chaoxing-course">选择课程</label>
+              <select id="chaoxing-course"><option value="">使用答题窗口中的题页</option></select>
+              <button class="button secondary" id="chaoxing-open"><i data-icon="external"></i>打开答题窗口</button>
+              <p class="form-hint">在答题窗口进入一份作业或考试的正式答题页。</p>
+              <div class="task-source"><span class="square-icon"><i data-icon="database"></i></span><div><strong>优先匹配本地题库</strong><p>题库未命中时按 AI 设置处理</p></div><button class="text-button" data-action="settings">管理</button></div>
+              <button class="button primary full-width" id="chaoxing-run"><i data-icon="play"></i>开始填答</button>
+              <button class="button secondary full-width" id="chaoxing-stop" hidden><i data-icon="stop"></i>停止填答</button>
+            </section>
+            <section class="panel task-live">
+              <div class="panel-title"><h2>任务状态</h2></div>
+              <div class="task-idle" role="status"><span><i data-icon="book"></i></span><h3 id="chaoxing-phase">等待开始</h3><p id="chaoxing-status">打开题页后，点击「开始填答」。</p></div>
+            </section>
+          </div>
+        </section>
       </main>
     </div>
   </div>
   <dialog id="connect-dialog" class="modal"><div class="modal-header"><div><span class="eyebrow">CONNECT YOUR WORKSPACE</span><h2>连接你的 U校园</h2></div><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div><p class="modal-intro">直接通过本机登录窗口读取课程，无需安装浏览器扩展。</p><ol class="connect-steps"><li><span>1</span><div><h3>打开登录窗口</h3><p>程序使用独立的 Edge / Chrome 窗口，登录状态仅保存在本机。</p><button class="button primary small" data-action="open-platform"><i data-icon="external"></i>打开 U校园登录</button></div></li><li><span>2</span><div><h3>在 U校园正常登录</h3><p>在弹出的窗口中完成登录和验证码，进入课程管理页。无需把密码填进工作台。</p></div></li><li><span>3</span><div><h3>同步你的全部课程</h3><p>登录完成后点击同步，程序会读取课程列表并尝试翻页。</p><button class="button secondary small" data-action="sync"><i data-icon="refresh"></i>我已登录，同步课程</button></div></li></ol><div class="inline-note" id="connector-detail">正在检测本地服务…</div><button class="text-button" id="demo-toggle">退出演示，显示真实课程</button></dialog>
-  <dialog id="settings-dialog" class="modal settings-modal"><div class="modal-header"><div><span class="eyebrow">MAKE IT YOURS</span><h2>答题设置</h2></div><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div><form id="settings-form"><div id="settings-service-note" class="settings-service-note" role="status" aria-live="polite" hidden><p id="settings-service-message">正在自动重连本地服务，已填写的内容会保留。</p><div><button class="button secondary small" id="reconnect-service" type="button">重新连接</button></div></div><div class="settings-section"><h3><i data-icon="database"></i>本地题库</h3><p class="field-description">精确匹配题目与选项。未匹配或答案冲突时停止，不随机填答。</p><div class="bank-actions"><label class="button secondary small" for="bank-file"><i data-icon="upload"></i>导入 JSON 题库</label><input id="bank-file" type="file" accept="application/json,.json" hidden><a class="text-button" href="question-bank.example.json" download>下载格式示例 ↗</a><button class="button secondary small" type="button" id="export-bank">导出完整题库</button></div><div class="bank-status" id="bank-status">尚未导入真实题库</div></div><div class="settings-section"><div class="setting-toggle"><div><h3><i data-icon="sparkles"></i>AI 补充答题</h3><p class="field-description">题库未命中时，将题目发给你配置的 API 提供方。</p></div><label class="switch"><input id="ai-enabled" type="checkbox"><span></span></label></div><div id="ai-fields"><label class="field-label" for="api-endpoint">兼容 Chat Completions 的 HTTPS 接口</label><input id="api-endpoint" type="url" placeholder="https://你的服务商/v1/chat/completions"><label class="field-label" for="api-model">模型名称</label><input id="api-model" placeholder="填写服务商提供的模型名称"><label class="field-label" for="api-key">API Key · 保存到本机</label><input id="api-key" type="password" autocomplete="off" placeholder="输入后保存到本机，重启后自动恢复"><p id="api-key-status" class="form-hint" role="status">保存后由当前 Windows 用户加密保护。</p><div class="ai-test-actions"><button class="button secondary small" id="test-ai-connection" type="button"><i data-icon="refresh"></i>测试连接</button><span>测试当前输入，无需先保存</span><span id="settings-service-state" class="local-service-health" role="status" aria-live="polite">本地服务连接中…</span></div><div id="ai-test-result" class="ai-test-result" role="status" aria-live="polite" hidden></div><p class="form-hint">启用时，题目、选项和相关题干上下文会发送到上述服务；不会发送 U校园密码或 Cookie。</p></div></div><div class="settings-section"><div class="setting-toggle"><div><h3>自动提交并进入下一页</h3><p class="field-description">启用后将点击页面的提交 / 下一题按钮，提交可能影响课程成绩。</p></div><label class="switch"><input id="auto-submit" type="checkbox"><span></span></label></div><label class="field-label" for="oral-mode">口语录音方式</label><select id="oral-mode"><option value="short">短录音（5 秒）</option><option value="retell">完整复述</option></select><p class="form-hint">短录音使用本地英文语音逐页录入；已有录音直接继续，最终按提交方式处理。</p><details class="advanced-settings"><summary>页面适配设置</summary><p class="form-hint">如 U校园改版，可按当前页面的实际结构填写 CSS 选择器。留空使用通用识别；设置错误会停止任务。</p><label class="field-label" for="question-selector">题目容器（可选）</label><input id="question-selector" placeholder="例如 .question-item"><label class="field-label" for="next-selector">下一题 / 下一页按钮（可选）</label><input id="next-selector" placeholder="例如 button.next-page"><label class="field-label" for="submit-selector">提交按钮（可选）</label><input id="submit-selector" placeholder="例如 button.submit-answer"></details></div><div class="settings-section"><h3>手动项目记忆</h3><p class="field-description">确认没有可自动填答内容的项目会保存在本机，后续直接跳过。清除后，下次运行会重新检测这些项目。</p><div class="bank-status" id="manual-entry-status" role="status">已记住 0 个待手动项目</div><button class="button secondary small" id="clear-manual-entries" type="button">清除手动项目标记</button></div><div id="settings-error" class="form-error" role="alert" hidden></div><div class="modal-footer"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存设置</button></div></form></dialog>
+  <dialog id="settings-dialog" class="modal settings-modal"><div class="modal-header"><div><span class="eyebrow">MAKE IT YOURS</span><h2>答题设置</h2></div><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div><form id="settings-form"><div id="settings-service-note" class="settings-service-note" role="status" aria-live="polite" hidden><p id="settings-service-message">正在自动重连本地服务，已填写的内容会保留。</p><div><button class="button secondary small" id="reconnect-service" type="button">重新连接</button></div></div><div class="settings-section"><h3><i data-icon="database"></i>本地题库</h3><p class="field-description">精确匹配题目与选项。未匹配或答案冲突时停止，不随机填答。</p><div class="bank-actions"><label class="button secondary small" for="bank-file"><i data-icon="upload"></i>导入 JSON 题库</label><input id="bank-file" type="file" accept="application/json,.json" hidden><a class="text-button" href="question-bank.example.json" download>下载格式示例 ↗</a><button class="button secondary small" type="button" id="export-bank">导出完整题库</button></div><div class="bank-status" id="bank-status">尚未导入真实题库</div></div><div class="settings-section"><div class="setting-toggle"><div><h3><i data-icon="sparkles"></i>AI 补充答题</h3><p class="field-description">题库未命中时，将题目发给你配置的 API 提供方。</p></div><label class="switch"><input id="ai-enabled" type="checkbox"><span></span></label></div><div id="ai-fields"><label class="field-label" for="api-endpoint">兼容 Chat Completions 的 HTTPS 接口</label><input id="api-endpoint" type="url" placeholder="https://你的服务商/v1/chat/completions"><label class="field-label" for="api-model">模型名称</label><input id="api-model" placeholder="填写服务商提供的模型名称"><label class="field-label" for="api-key">API Key · 保存到本机</label><input id="api-key" type="password" autocomplete="off" placeholder="输入后保存到本机，重启后自动恢复"><p id="api-key-status" class="form-hint" role="status">保存后由当前 Windows 用户加密保护。</p><div class="ai-test-actions"><button class="button secondary small" id="test-ai-connection" type="button"><i data-icon="refresh"></i>测试连接</button><span>测试当前输入，无需先保存</span><span id="settings-service-state" class="local-service-health" role="status" aria-live="polite">本地服务连接中…</span></div><div id="ai-test-result" class="ai-test-result" role="status" aria-live="polite" hidden></div><p class="form-hint">启用时，题目、选项和相关题干上下文会发送到上述服务；不会发送平台密码或 Cookie。</p></div></div><div class="settings-section"><div class="setting-toggle"><div><h3><span data-platform-only="ucampus">自动提交并进入下一页</span><span data-platform-only="chaoxing">自动提交答卷</span></h3><p class="field-description"><span data-platform-only="ucampus">启用后将点击页面的提交 / 下一题按钮，提交可能影响课程成绩。</span><span data-platform-only="chaoxing">整份答卷核对完成后尝试提交。学习通要求二次确认时，请在题页完成。</span></p></div><label class="switch"><input id="auto-submit" type="checkbox"><span></span></label></div><div data-platform-only="ucampus"><label class="field-label" for="oral-mode">口语录音方式</label><select id="oral-mode"><option value="short">短录音（5 秒）</option><option value="retell">完整复述</option></select><p class="form-hint">短录音使用本地英文语音逐页录入；已有录音直接继续，最终按提交方式处理。</p><details class="advanced-settings"><summary>页面适配设置</summary><p class="form-hint">如 U校园改版，可按当前页面的实际结构填写 CSS 选择器。留空使用通用识别；设置错误会停止任务。</p><label class="field-label" for="question-selector">题目容器（可选）</label><input id="question-selector" placeholder="例如 .question-item"><label class="field-label" for="next-selector">下一题 / 下一页按钮（可选）</label><input id="next-selector" placeholder="例如 button.next-page"><label class="field-label" for="submit-selector">提交按钮（可选）</label><input id="submit-selector" placeholder="例如 button.submit-answer"></details></div></div><div class="settings-section" data-platform-only="ucampus"><h3>手动项目记忆</h3><p class="field-description">确认没有可自动填答内容的项目会保存在本机，后续直接跳过。清除后，下次运行会重新检测这些项目。</p><div class="bank-status" id="manual-entry-status" role="status">已记住 0 个待手动项目</div><button class="button secondary small" id="clear-manual-entries" type="button">清除手动项目标记</button></div><div id="settings-error" class="form-error" role="alert" hidden></div><div class="modal-footer"><button class="button secondary" type="button" data-close>取消</button><button class="button primary" type="submit">保存设置</button></div></form></dialog>
   <dialog id="course-dialog" class="modal course-modal"><div class="modal-header"><h2 id="course-dialog-title">课程详情</h2><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div><div id="course-dialog-content"></div></dialog>
   <dialog id="help-dialog" class="modal"><div class="modal-header"><h2>简单三步，开始使用</h2><button class="icon-button" data-close aria-label="关闭"><i data-icon="x"></i></button></div><div class="help-content"><h3>1. 连接课程</h3><p>点击「连接 U校园」打开独立登录窗口，完成登录后点击「同步课程」。程序尝试读取分页中的课程，最终同步数量显示在日志中。</p><h3>2. 准备答案来源</h3><p>在「答题设置」导入 JSON 题库，或启用并配置 AI 接口。AI 答案可能出错，请先查看实际填答效果。</p><h3>3. 选择单元必修项目</h3><p>选择课程并点击「读取目录」，再选择单元并开始。程序按章节路径打开必修且未完成的项目，跳过选修；提交后回查目录状态。默认需要你检查并提交，再点击「继续核对」。</p><div class="inline-note">视频、阅读或不支持的题型会列为待手动处理。演示数据仅用于体验；真实任务需在程序专用 U校园窗口登录。</div></div></dialog>
   <div id="shutdown-overlay" class="shutdown-overlay" hidden><section id="shutdown-panel" class="shutdown-card" role="alertdialog" aria-modal="true" aria-labelledby="shutdown-title" aria-describedby="shutdown-message" tabindex="-1"><span id="shutdown-symbol" class="shutdown-symbol spinning"><i data-icon="power"></i></span><h2 id="shutdown-title">正在安全退出</h2><p id="shutdown-message" role="status" aria-live="polite">正在停止任务、保存数据并关闭学习窗口，请稍候。</p><button id="shutdown-retry" class="button secondary" type="button" hidden>重试退出</button></section></div>

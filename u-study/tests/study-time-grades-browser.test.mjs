@@ -124,6 +124,29 @@ test('semester study-time progress in the existing window', { timeout: 180000 },
     assert.equal(context.pages().length, originalPageCount); assert.equal(lesson.isClosed(), false); assert.equal(answer.isClosed(), false); assert.equal(original.url(), STUDY_TIME_HOME);
     assert.equal(JSON.stringify(store.data), originalData); assert.equal((await learning.state()).progress.byCourse[courses[0].id].seconds, 12324);
   });
+  await t.test('a dwell goal on Learning objectives refreshes the displayed platform increase from grades', async () => {
+    additionalSeconds = 0;
+    const catalog = await learning.loadCatalog({ courseId: courses[0].id });
+    const { id } = await learning.start({ courseId: courses[0].id, unitId: catalog.unitId, entryKey: catalog.entries[0].key, mode: 'session', targetMinutes: 1, keepAlive: false });
+    await learning.preparing;
+    await learning.gradeCheckPending;
+    const task = learning.storage.tasks[0], activeLesson = browser.binding.page;
+    assert.equal(task.baselineSeconds, 12257);
+    assert.equal(task.creditSource, 'grades');
+    await dashboard.locator('#study-time-platform').filter({ hasText: /^00:00:00$/ }).waitFor();
+
+    additionalSeconds = 98;
+    wall += 120000;
+    await learning.tick();
+    await learning.gradeCheckPending;
+    await dashboard.locator('#study-time-platform').filter({ hasText: /^00:01:38$/ }).waitFor();
+    assert.equal(task.status, 'running');
+    assert.equal(activeLesson.isClosed(), false);
+    assert.equal(context.pages().length, originalPageCount + 1);
+
+    await learning.control(id, 'stop');
+    assert.equal(context.pages().length, originalPageCount);
+  });
   await t.test('closing during a grade read cancels and cleans up only the temporary tab', async () => {
     mode = 'loading'; const reading = learning.refreshProgress({ courseId: courses[0].id }); reading.catch(() => {});
     const deadline = Date.now() + 10000; while (context.pages().length === originalPageCount && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));

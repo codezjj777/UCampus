@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {mkdir,rm} from 'node:fs/promises';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {Automation} from '../automation.mjs';
 import {inspectOralWave} from '../oral-speech.mjs';
 import {installOralInputFromDOM,oralInputActionFromDOM,reserveOralPage} from '../oral-input.mjs';
@@ -11,11 +12,83 @@ import {createApp} from '../server.mjs';
 import {accessToken,authorizedDashboard} from './fixtures/local-access.mjs';
 import {oralTestWave,oralRetellHTML,oralSequenceHTML,oralRetelling,oralStory,oralPrompt,oralQuestion,oralQuestionDirections} from './fixtures/oral-retell.mjs';
 import {SHORT_ORAL_TEXT} from '../oral-short.mjs';
+import {QUESTION_CONTROLS_HANDLER} from '../platform-dom.mjs';
+
+const thinkingTitle='Thinking and speaking';
+const thinkingPrompt='What career interests you after graduation? How would you prepare for it?';
+
+function sentenceRecordingHTML(template,{savedResponse=false}={}){
+  const dialog=template==='dialog',thinking=template==='thinking';
+  const prompts=thinking?[thinkingPrompt]:['What would you suggest?','I would start here.','Thanks for your help.'];
+  const rows=prompts.map((prompt,index)=>{
+    const mic=`<div class="ucomp-recorder"><span class="record-icon button-record" data-row="${index}"><svg><circle r="408" stroke="currentColor" stroke-dashoffset="0"></circle><path d="M340,450 L450,500"></path></svg></span></div>`;
+    if(thinking){
+      const initialState=savedResponse?'':'<span class="record-count-down">02:00</span><span class="record-tips">点击按钮，结束录音</span>';
+      const replay=savedResponse?'<button class="audio-replay">回放</button>':'';
+      return `<div class="p-oral-personal-state"><div class="oral-personal-state-wrapper"><div class="oral-personal-state-sentence-container"><span class="p-oral-personal-state-score_layout"><span class="score_layout">${savedResponse?'0':''}</span></span><div class="component-htmlview"><p>${prompt}</p></div></div><div class="oral-personal-state__reply"><div class="record-button-group">${initialState}${mic}${replay}</div></div></div></div>`;
+    }
+    const recorder=`<div class="record-button-group">${mic}<div class="question-audio audio-replay"><audio></audio><span class="audio-control-box audio-control-wave ${index?'disabled':''}">Replay</span></div></div>`;
+    const sample='<div class="question-audio"><audio></audio><span class="audio-control-box">Sample</span></div>';
+    return dialog?`<div class="role-wrapper"><div class="score-wrapper"></div><div class="question-reply-content"><p>${prompt}</p><div class="reply-buttons">${sample}${recorder}</div></div></div>`:
+      `<div class="oral-study-sentence"><div class="sentence-container"><span class="score_layout"></span><div class="sentence-html-container">${prompt}</div>${sample}${recorder}</div></div>`;
+  }).join('');
+  const question=thinking?rows:`<div class="abs-direction">Listen and repeat the following sentences.</div><div class="${dialog?'dialog-follow-question-wrapper':'oral-sentences'}">${rows}</div>`;
+  return `<!doctype html><style>.button-record{display:inline-block;width:30px;height:30px}.button-record svg{width:100%;height:100%}audio{display:none}.ant-modal-wrap{position:fixed;inset:0;z-index:1000}.ant-modal{width:420px;margin:100px auto;padding:25px;background:white}</style>
+    <header><div class="pc-break-crumb"><span class="pc-break-crumb-text">Offline book</span><span class="pc-break-crumb-text">Offline unit</span></div><div class="pc-header-tab-activity">Conversation</div><div class="pc-task pc-header-task-activity">${thinking?thinkingTitle:'Language in use'}</div></header>
+    <main><div class="layout-container">${question}</div></main>
+    <footer class="question-common-course-page"><button ${thinking&&!savedResponse?'disabled':''}>提 交</button></footer>
+    <script>
+    window.recordClicks=[];
+    const submit=document.querySelector('footer button');
+    window.showRecordingNotice=(stage,{study=true,keep=false}={})=>{
+      const wrap=document.createElement('div');wrap.className='ant-modal-wrap';
+      wrap.innerHTML=study?'<div class="ant-modal" role="dialog"><p>本单元学习时间：无限制</p><p>是否必修：必修</p><button>我知道了</button></div>':'<div class="ant-modal" role="dialog"><p>确认保存其他操作？</p><button>关闭弹窗</button></div>';
+      const dialog=wrap.firstElementChild;
+      dialog.querySelector('button').onclick=()=>{
+        window.recordClicks.push('dismiss-'+stage);
+        if(keep){dialog.style.display='none';dialog.setAttribute('aria-hidden','true');}
+        else wrap.remove();
+      };
+      document.body.append(wrap);
+    };
+    document.querySelectorAll('.audio-control-box').forEach(control=>{control.onclick=()=>window.recordClicks.push('audio');});
+    document.querySelectorAll('.button-record').forEach(control=>{
+      let started=0,active=false;
+      const setRecording=value=>{
+        active=value;
+        if(${dialog})control.querySelector('circle').setAttribute('stroke-dashoffset',value?'2563.5':'0');
+        else control.querySelector('path').setAttribute('d',value?'M645.744434,351 L378,351 Z':'M340,450 L450,500');
+        if(control.dataset.row==='1'){
+          if(value&&window.noticeBeforeStop)window.showRecordingNotice('stop');
+          if(!value&&window.manualBeforeNext)window.showRecordingNotice('manual',{study:false});
+        }
+      };
+      control.onclick=()=>{
+        if(started&&performance.now()-started<1000){window.recordClicks.push('too soon');return;}
+        window.recordClicks.push((active?'stop':'start')+control.dataset.row);
+        if(!active){started=performance.now();setTimeout(()=>setRecording(true),90);return;}
+        setTimeout(()=>setRecording(false),70);
+        if(${thinking})setTimeout(()=>{
+          const replay=document.createElement('button');replay.className='audio-replay';replay.textContent='回放';
+          document.querySelector('.record-button-group').append(replay);
+          document.querySelector('.record-count-down').remove();
+          document.querySelector('.score_layout').textContent='0';
+          window.recordClicks.push('saved');
+          setTimeout(()=>{submit.disabled=false;},550);
+        },300);
+      };
+    });
+    submit.onclick=()=>window.recordClicks.push('submit');
+    </script>`;
+}
 
 export async function oralBrowserCases(t,context,root){
   async function setup(options={}){
-    const page=await context.newPage(),url='https://ucontent.unipus.cn/offline-oral/'+Math.random();await page.route(url,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:options.sequence?oralSequenceHTML(options):oralRetellHTML(options)}));await page.goto(url);
-    const task={id:'oral-'+Math.random().toString(36).slice(2),courseId:'offline-book',unitId:'unit4',unitLabel:'Unit 4',entryKey:JSON.stringify(['unit4',['Active reading','Getting the idea'],'Exercise 2']),status:'running',logs:[],answered:0,pages:0,manualItems:[]},directory=path.join(root,task.id);await mkdir(directory,{recursive:true});
+    const page=await context.newPage(),url='https://ucontent.unipus.cn/offline-oral/'+Math.random();
+    const html=options.sentenceTemplate?sentenceRecordingHTML(options.sentenceTemplate,options):options.sequence?oralSequenceHTML(options):oralRetellHTML(options);
+    await page.route(url,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:html}));await page.goto(url);
+    const entryKey=options.sentenceTemplate?['unit4',['Listening and speaking','Conversation'],options.sentenceTemplate==='thinking'?thinkingTitle:'Language in use']:['unit4',['Active reading','Getting the idea'],'Exercise 2'];
+    const task={id:'oral-'+Math.random().toString(36).slice(2),courseId:'offline-book',unitId:'unit4',unitLabel:'Unit 4',entryKey:JSON.stringify(entryKey),status:'running',logs:[],answered:0,pages:0,manualItems:[]},directory=path.join(root,task.id);await mkdir(directory,{recursive:true});
     const settings={aiEnabled:true,autoSubmit:true,oralMode:'retell',endpoint:'https://ai.example.test/v1/chat/completions',model:'fixture'};
     const store=options.liveStore?await new Store(directory,{env:{}}).load():{directory,apiKey:'fixture-key',data:{tasks:[task],bank:[],courses:[]},changed(){},addActivity(){},addLog(task,message){task.logs.push({message});}};if(options.liveStore){store.apiKey='fixture-key';store.data.tasks=[task];store.data.settings={...store.data.settings,...settings};}
     const engine=new Automation(store);engine.pages.track(page,'lesson',{taskId:task.id});
@@ -23,6 +96,92 @@ export async function oralBrowserCases(t,context,root){
     let requests=0;engine.askModel=async question=>{requests++;assert.equal(question.context,oralStory);return {answers:[oralRetelling]};};
     return {engine,task,page,store,requests:()=>requests,settings,cleanup:async()=>{await page.close();if(options.liveStore)await store.flush();await rm(directory,{recursive:true,force:true});}};
   }
+  await t.test('Thinking and speaking reopens an old manual mark and submits after the native recording is saved',async()=>{
+    const f=await setup({sentenceTemplate:'thinking',liveStore:true});let clicks=[];
+    try{
+      f.engine.askModel=f.engine.oralSpeech.synthesize=async()=>assert.fail('native recordings need no generated speech');
+      f.engine.waitSubmissionFeedback=async()=>assert.fail('native recordings need no grade before checking the directory');
+      f.settings.oralMode='short';
+      await f.store.rememberManualEntry(f.task,f.settings,'no-fillable-questions',QUESTION_CONTROLS_HANDLER);
+      const entry={key:f.task.entryKey,title:thinkingTitle,path:['Listening and speaking','Conversation'],required:true};
+      f.engine.courseDirectory=async()=>({page:{}});
+      f.engine.refreshTaskDirectory=async()=>{
+        if(!f.page.isClosed())clicks=await f.page.evaluate(()=>window.recordClicks);
+        const completed=clicks.includes('submit');
+        return {ready:true,activeUnitId:f.task.unitId,entries:[{...entry,completed,pending:!completed}]};
+      };
+      f.engine.openRequiredEntry=async()=>f.page;
+      await f.engine.runTask(f.task,{},f.settings,AbortSignal.timeout(12000));
+      assert.deepEqual(clicks,['start0','stop0','saved','submit']);
+      assert.equal(f.task.status,'completed');assert.equal(f.task.answered,1);
+      assert.equal(f.store.findManualEntry(f.task,f.settings),null);
+      assert.ok(f.task.logs.some(log=>/Thinking and speaking.*重新识别/.test(log.message)));
+    }finally{await f.cleanup();}
+  });
+  for(const autoSubmit of [true,false])await t.test(`Thinking and speaking preserves an existing native recording with autoSubmit ${autoSubmit}`,async()=>{
+    const f=await setup({sentenceTemplate:'thinking',savedResponse:true});try{
+      f.settings.autoSubmit=autoSubmit;
+      const oral=await f.engine.readOralActivity(f.page);
+      assert.equal(oral.prompt,thinkingPrompt);assert.equal(oral.rows[0].saved,true);
+      const result=await f.engine.answerEntry(f.task,f.page,f.settings,AbortSignal.timeout(10000));
+      assert.equal(result.oralDone,true,result.message);assert.equal(result.review===true,!autoSubmit);
+      assert.deepEqual(await f.page.evaluate(()=>window.recordClicks),autoSubmit?['submit']:[]);
+      assert.equal(f.task.answered,0);
+    }finally{await f.cleanup();}
+  });
+  for(const template of ['study','dialog'])await t.test(`individual sentence recordings stop without replay or scores (${template})`,async()=>{
+    const f=await setup({sentenceTemplate:template});try{
+      f.settings.autoSubmit=template==='study';
+      f.engine.oralSpeech.synthesize=async()=>assert.fail('sentence recorders must not synthesize speech');
+      f.engine.askModel=async()=>assert.fail('sentence recorders must not call AI');
+      f.engine.waitSubmissionFeedback=async()=>assert.fail('sentence recorders must not wait for grading');
+      const result=await f.engine.answerEntry(f.task,f.page,f.settings,new AbortController().signal);
+      assert.equal(result.oralDone,true,result.message);
+      assert.equal(result.review===true,!f.settings.autoSubmit);
+      assert.equal(f.task.answered,2);assert.equal(f.task.pages,1);
+      const expected=['start1','stop1','start2','stop2'];if(f.settings.autoSubmit)expected.push('submit');
+      assert.deepEqual(await f.page.evaluate(()=>window.recordClicks),expected);
+    }finally{await f.cleanup();}
+  });
+  await t.test('sentence recordings clear study notices on both clicks and finish the active recording while paused',async()=>{
+    const f=await setup({sentenceTemplate:'study'}),controller=new AbortController();let pending;
+    try{
+      const initial=await f.engine.readOralActivity(f.page),read=f.engine.readOralActivity.bind(f.engine);
+      let reads=0,paused=false;
+      f.engine.readOralActivity=async page=>{
+        const snapshot=await read(page);
+        // The second row has just been resolved. The notice reaches the page before its pointer click.
+        if(++reads===2)await page.evaluate(()=>window.showRecordingNotice('start',{keep:true}));
+        if(!paused&&snapshot.rows[1].recording){paused=true;f.engine.controlTask(f.task.id,'pause');}
+        return snapshot;
+      };
+      await f.page.evaluate(()=>{window.noticeBeforeStop=true;});
+      pending=f.engine.completeOralActivity(f.task,f.page,initial,f.settings,controller.signal);
+      await f.page.waitForFunction(()=>window.recordClicks.includes('stop1'),{},{timeout:10000});
+      assert.equal(f.task.status,'paused');
+      assert.deepEqual(await f.page.evaluate(()=>window.recordClicks),['dismiss-start','start1','dismiss-stop','stop1']);
+      f.engine.controlTask(f.task.id,'resume');
+      const result=await pending;assert.equal(result.oralDone,true,result.message);
+      assert.deepEqual(await f.page.evaluate(()=>window.recordClicks),['dismiss-start','start1','dismiss-stop','stop1','start2','stop2','submit']);
+    }finally{controller.abort();await pending?.catch(()=>{});await f.cleanup();}
+  });
+  await t.test('sentence recordings resume at the blocked row after an unrelated dialog is closed',async()=>{
+    const f=await setup({sentenceTemplate:'dialog'}),controller=new AbortController();let pending;
+    try{
+      await f.page.evaluate(()=>{window.manualBeforeNext=true;});
+      pending=f.engine.answerEntry(f.task,f.page,f.settings,controller.signal);
+      const deadline=Date.now()+10000;
+      while(f.task.status!=='review'&&Date.now()<deadline)await sleep(30);
+      assert.equal(f.task.status,'review');
+      assert.match(f.task.logs.at(-1).message,/第 3 句.*开始录音.*继续核对/);
+      assert.deepEqual(await f.page.evaluate(()=>window.recordClicks),['start1','stop1']);
+      await f.page.getByRole('button',{name:'关闭弹窗'}).click();
+      f.engine.controlTask(f.task.id,'resume');
+      const result=await pending;assert.equal(result.oralDone,true,result.message);
+      assert.deepEqual(await f.page.evaluate(()=>window.recordClicks),['start1','stop1','dismiss-manual','start2','stop2','submit']);
+      assert.equal(f.task.answered,2);assert.equal(f.task.pages,1);
+    }finally{controller.abort();await pending?.catch(()=>{});await f.cleanup();}
+  });
   for(const options of [{legacy:false},{legacy:true},{replayData:true},{replayUnavailable:true}])await t.test(`generated audio records, uploads and continues without replay with ${options.replayUnavailable?'an unavailable remote replay URL':options.replayData?'a local audio data URI':options.legacy?'a cached legacy microphone API':'a cached modern microphone API'}`,async()=>{
     const f=await setup(options);try{
       const result=await f.engine.answerEntryAttempt(f.task,f.page,f.settings,new AbortController().signal);assert.equal(result.nextPage,true,result.message);assert.equal(result.oralDone,true);assert.equal(f.task.answered,1);assert.equal(f.requests(),1);assert.equal(f.store.data.bank.length,0);

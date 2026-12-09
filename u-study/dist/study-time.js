@@ -117,6 +117,7 @@
     } finally { progressBusy = ''; mountCards(); }
   }
   function refreshProgressWhenIdle() {
+    if (document.body.dataset.platform === 'chaoxing') return;
     if (progressBusy || busy || state.operation || state.tasks.some(task => live.has(task.status)) || !state.progressAvailable || document.hidden || document.querySelector('#courses-view')?.hidden || !document.querySelector('#course-grid [data-study-time-course-id]:enabled')) return;
     const now = Date.now(), group = state.progress?.groups?.find(group => group.current && now - (group.report?.checkedAt || 0) >= 5 * 60000 && now - (progressAttempts.get(group.key) || 0) >= 5 * 60000);
     if (group) void refreshProgress(group.courseId, true);

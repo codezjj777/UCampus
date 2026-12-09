@@ -165,6 +165,74 @@ const grades = seconds => normalizeStudyTimeGrades(course, { detailOpen: true, b
   { title: '本学期另一本教材', value: '20小时', score: '100', weight: '50%' },
 ] });
 
+test('a dwell goal retries grade verification and displays only fresh textbook credit', async t => {
+  let seconds = 100;
+  let failure = Object.assign(new Error('自动答题进行中'), { status: 409 });
+  const f = await fixture(t, { gradeStallMs: 5000, readGrades: async () => {
+    if (failure) throw failure;
+    return grades(seconds);
+  } });
+  await f.controller.progressStorage.put(grades(1));
+  const task = await f.start();
+  await f.controller.gradeCheckPending;
+  assert.equal(task.status, 'running');
+  assert.equal(task.baselineSeconds, null);
+  assert.match(task.creditNote, /暂缓/);
+
+  failure = Object.assign(new Error('成绩尚未发布'), { code: 'STUDY_TIME_REVIEW' });
+  await f.advance(5000);
+  assert.equal(task.elapsedMs, 5000);
+  assert.equal(task.platformSeconds, null);
+  assert.match(task.creditNote, /稍后重试/);
+
+  failure = null;
+  await f.advance(5000);
+  assert.equal(task.creditSource, 'grades');
+  assert.equal(task.baselineSeconds, 100);
+  await f.advance(5000);
+  assert.equal(task.status, 'running');
+
+  f.browser.report.credit = { seconds: 999, key: 'unit-time', label: '本单元已学时长' };
+  seconds = 167;
+  await f.advance(5000);
+  assert.equal(task.platformSeconds - task.baselineSeconds, 67);
+  assert.equal(task.status, 'running');
+
+  seconds = 166;
+  await f.advance(5000);
+  assert.equal(task.platformSeconds, 167);
+  assert.equal(task.status, 'running');
+  assert.match(task.creditNote, /减少/);
+
+  await f.controller.control(task.id, 'pause');
+  seconds = 170;
+  await f.controller.control(task.id, 'resume');
+  await f.controller.preparing;
+  await f.controller.gradeCheckPending;
+  assert.equal(task.baselineSeconds, 100);
+  assert.equal(task.platformSeconds, 170);
+});
+
+test('a dwell goal can complete while the first grade read is still pending', async t => {
+  let entered;
+  const reading = new Promise(resolve => { entered = resolve; });
+  const f = await fixture(t, { readGrades: async (_browser, _course, signal) => {
+    await new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      entered();
+    });
+  } });
+  const task = await f.start();
+  assert.ok(f.controller.gradeCheckPending);
+  await reading;
+  for (let i = 0; i < 6; i++) await f.advance(10000, { settleGrades: false });
+  assert.equal(task.elapsedMs, 60000);
+  assert.equal(task.status, 'completed');
+  assert.equal(task.platformSeconds, null);
+  assert.equal(f.controller.gradeCheckPending, null);
+  assert.equal(f.controller.progressPending, null);
+});
+
 test('a learning page without statistics gets a fresh textbook baseline from grades and polls to its platform goal', async t => {
   let calls = 0, seconds = 5400;
   const f = await fixture(t, { gradePollMs: 120000, readGrades: async () => { calls++; return grades(seconds); } });

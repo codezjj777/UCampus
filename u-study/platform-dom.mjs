@@ -88,10 +88,17 @@ export function readExerciseNavigationFromDOM(){
   const breadcrumbs=texts('.pc-break-crumb .pc-break-crumb-text');
   const chapters=texts('.pc-header-tab-activity');
   const leaves=texts('.pc-task.pc-header-task-activity');
-  const progress=[...document.querySelectorAll('.layout-progress-container .comp-question-progress')].find(visible);
-  const width=progress?.style.width||'',percent=/^\d+(?:\.\d+)?%$/.test(width)?Number(width.slice(0,-1)):null;
+  const track=[...document.querySelectorAll('.comp-question-progress')].find(visible);
+  const fill=[...(track?.querySelectorAll('.percent')||[])].find(visible);
+  const width=(fill||track)?.style.width||'';
+  let percent=/^\d+(?:\.\d+)?%$/.test(width)?Number(width.slice(0,-1)):null;
+  if(percent===null&&fill){
+    const trackWidth=track.getBoundingClientRect().width;
+    if(trackWidth>0)percent=Math.round(10000*fill.getBoundingClientRect().width/trackWidth)/100;
+  }
+  const nextButtons=[...document.querySelectorAll('.question-common-course-page :is(button,a,[role=button],.btn),footer :is(button,a,[role=button],.btn)')].filter(el=>visible(el)&&!el.matches(':disabled,[aria-disabled=true],.disabled')&&clean(el.textContent||el.getAttribute('aria-label')).replace(/\s+/g,'')==='下一题');
   const known=breadcrumbs.length>=2&&chapters.length===1&&leaves.length===1;
-  return {known,key:known?JSON.stringify([breadcrumbs,chapters[0],leaves[0]]):'',title:leaves.length===1?leaves[0]:'',breadcrumbs,chapter:chapters.length===1?chapters[0]:'',progress:percent};
+  return {known,key:known?JSON.stringify([breadcrumbs,chapters[0],leaves[0]]):'',title:leaves.length===1?leaves[0]:'',breadcrumbs,chapter:chapters.length===1?chapters[0]:'',progress:percent,hasNextQuestion:nextButtons.length===1};
 }
 
 export const QUESTION_CONTROLS_HANDLER='question-controls-v5';
@@ -622,7 +629,7 @@ export function findActionInDOM({ kind, selector = '', includeDiagnostics = fals
     if(candidates.length!==1)return includeDiagnostics?{selector:null,count:candidates.length}:null;
     candidates[0].setAttribute('data-ustudy-action',kind);const target='[data-ustudy-action="finish"]';return includeDiagnostics?{selector:target,count:1}:target;
   }
-  const candidates=selector?[...document.querySelectorAll(selector)]:[...document.querySelectorAll('button,a,[role=button],input[type=submit],input[type=button],[data-ipublish-event-type="question-submit"]')];
+  const candidates=selector?[...document.querySelectorAll(selector)]:[...document.querySelectorAll('button,a,[role=button],input[type=submit],input[type=button],[data-ipublish-event-type="question-submit"]'+(kind==='next'?',.question-common-course-page .btn,footer .btn':''))];
   const patterns={next:/^(下一题|下一页|下一步|next(?: question| page)?)$/i,submit:/^(提交(?:答案|作业|练习|测试)?|交卷|submit(?: answer| quiz)?)$/i,notice:/^我知道了$/,revise:/^返回修改$/,publish:/^发布$/};
   const matches=candidates.filter(el=>{
     if(!visible(el)||el.matches(':disabled,[aria-disabled="true"],[class*="disabled"]'))return false;

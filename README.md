@@ -1,12 +1,12 @@
-# U Study · U校园学习工作台
+# U Study · U校园与学习通工作台
 
-Windows 本地运行的课程与学习工作台，支持课程同步、单元目录、题库匹配和 AI 辅助填答。通过独立的 Edge / Chrome 窗口登录，工作台和个人数据保存在自己的电脑上。
+Windows 本地运行的学习工作台，支持 U校园和学习通课程同步、进度查看、题库匹配和 AI 辅助填答。通过独立的 Edge / Chrome 窗口登录，工作台和个人数据保存在自己的电脑上。
 
-**当前版本：1.4.31** · [下载最新版](https://github.com/codezjj777/UCampus/releases/latest) · [详细使用说明](u-study/README.md) · [更新日志](u-study/CHANGELOG.md) · [发布与公开仓库](docs/RELEASING.md)
+**当前版本：1.4.32** · [下载最新版](https://github.com/codezjj777/UCampus/releases/latest) · [详细使用说明](u-study/README.md) · [更新日志](u-study/CHANGELOG.md) · [发布与公开仓库](docs/RELEASING.md)
 
 ## 下载后直接使用
 
-1. 打开右侧 **Releases**，下载 **`U-Study-1.4.31-windows-x64.zip`**。
+1. 打开右侧 **Releases**，下载 **`U-Study-1.4.32-windows-x64.zip`**。
 2. 右键 ZIP → **全部解压缩**，将整个文件夹解压到自己的目录。不要在压缩包内运行。
 3. 双击 **`一键启动.cmd`**。便携版包含 Node.js 和运行依赖，无需另外安装 Node.js 或执行 npm 命令。
 4. 程序打开本地工作台及 U校园专用登录窗口。正常登录后，回工作台点击 **同步课程**。
@@ -30,7 +30,7 @@ GitHub 自动生成的 `Source code (zip)` 是源码包。希望解压即用时�
 
 ![自动学习时长界面，展示学习目标、平台确认时长和任务日志](docs/screenshots/study-time.png)
 
-## 首次使用
+## U校园首次使用
 
 1. **登录平台**：在程序打开的专用窗口登录 U校园并完成验证码。平常浏览器中的登录不会自动导入。
 2. **同步课程**：点击「同步课程」，选择课程和单元，读取目录。同步和查看目录不需要 AI Key。
@@ -39,6 +39,8 @@ GitHub 自动生成的 `Source code (zip)` 是源码包。希望解压即用时�
 5. **查看结果**：以平台目录确认的完成状态为准，不支持或材料不足的项目保留为待手动处理。
 
 题库格式见 [示例 JSON](u-study/dist/question-bank.example.json)，示例不是现成课程答案。图片及视频画面题需要模型支持识图。启用自动提交后可能影响平台课程成绩，请按自己的需要设置并核对答案。
+
+学习通用户可从左上角切换平台，登录后同步课程并查看作业、考试与章节进度。详见 [学习通作业与考试](u-study/README.md#学习通作业与考试)。
 
 ## 可选：听力识别
 

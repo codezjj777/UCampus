@@ -92,6 +92,48 @@ test('directory polling after native video end still requires the matching requi
   engine.readExerciseFeedback=async()=>({summary:false,failed:false});engine.action=async()=>assert.fail('passive videos have no submit action');engine.refreshTaskDirectory=async()=>({entries:[{...entry,completed:++calls===3}]});
   const result=await engine.waitTaskCompletion({status:'running'},{},{},entry,undefined,{videoComplete:true,delayMs:0});assert.equal(calls,3);assert.equal(result.matched.completed,true);
 });
+test('an ended video advances to questions within a multi-page Viewing entry',async()=>{
+  const engine=new Automation({addLog(){}}),signal=new AbortController().signal;
+  const pageURL='https://ucontent.unipus.cn/pc.html#/courseware/video-unit/viewing';
+  const navigation={known:true,key:'viewing',title:videoViewTitle,progress:33};
+  const video={navigation,pageURL,binding:'intro-video',ready:true,ended:true};
+  const questions={navigation:{...navigation,progress:67},pageURL,signature:'fill-blanks',questions:[{type:'text'}]};
+  engine.completeMediaView=async()=>({videoDone:true});
+  engine.readVideoView=async()=>video;
+  let clicks=0;
+  engine.action=async(_frame,kind,_selector,{beforeClick})=>{
+    assert.equal(kind,'next');await beforeClick();clicks++;return true;
+  };
+  engine.waitNextExercisePage=async()=>({snapshot:questions});
+  engine.answerEntryAttempt=async(task,page,settings,signal,{initialSnapshot})=>{
+    if(!initialSnapshot)return engine.completeVideoView(task,page,video,settings,signal);
+    assert.equal(initialSnapshot,questions);return {feedback:{summary:true}};
+  };
+  assert.equal((await engine.answerEntry(scope,{}, {},signal)).feedback.summary,true);
+  for(const progress of [100,null]){
+    const result=await engine.completeVideoView(scope,{}, {...video,navigation:{...navigation,progress}}, {},signal);
+    assert.equal(result.nextPage,undefined);
+  }
+  assert.equal(clicks,1);
+});
+test('continue from video review handles a manually opened question page once',async()=>{
+  const engine=new Automation({addLog(){},addActivity(){},changed(){}}),signal=new AbortController().signal;
+  const task={...scope,id:'resume-video',status:'running',manualItems:[]};
+  const page={},entry={key:scope.entryKey,title:videoViewTitle,path:[],required:true,pending:true,completed:false};
+  const videoPage={navigation:{known:true,key:'viewing',title:videoViewTitle},pageURL:'https://ucontent.unipus.cn/viewing'};
+  const current={...videoPage,questions:[{type:'text'}]};
+  const catalog={activeUnitId:scope.unitId,entries:[entry],ready:true};
+  engine.courseDirectory=async()=>({page});engine.refreshTaskDirectory=async()=>catalog;
+  engine.openRequiredEntry=async()=>page;engine.readQuestions=async()=>current;
+  engine.gate=async()=>{task.status='running';};
+  let calls=0;
+  engine.answerEntry=async(_task,_page,_settings,_signal,snapshot)=>{
+    if(++calls===1)return {videoDone:true,videoPage,review:true};
+    assert.equal(snapshot,current);entry.completed=true;return {};
+  };
+  engine.readExerciseFeedback=async()=>({summary:false});
+  await engine.runTask(task,{}, {},signal);assert.equal(calls,2);assert.equal(task.status,'completed');
+});
 test('legacy no-answer marks upgrade once for the video capability while oral and other marks remain scoped',async t=>{
   const directory=await mkdtemp(path.resolve('.cache/video-view-store-')),store=await new Store(directory,{env:{}}).load();t.after(async()=>{await store.flush();await rm(directory,{recursive:true,force:true});});await store.rememberManualEntry(scope,{});
   const engine=new Automation(store),entry={key:scope.entryKey,title:videoViewTitle,path:['Writing'],required:true,pending:true,completed:false},catalog={ready:true,activeUnitId:scope.unitId,entries:[entry]};let opens=0;

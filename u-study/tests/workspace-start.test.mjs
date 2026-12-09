@@ -24,6 +24,14 @@ test('repeated startup leaves an existing browser window and its draft untouched
   let calls=0;const result=await openStudyWindow(base,{fetchImpl:async()=>{calls++;return json({windowOpen:true,tasks:[]});}});
   assert.equal(result.status,'already-open');assert.equal(calls,1);
 });
+test('startup opens the saved Chaoxing workspace',async()=>{
+  const calls=[];
+  const result=await openStudyWindow(base,{accessToken,fetchImpl:async url=>{
+    calls.push(url);return json(url.endsWith('/state')?{platform:'chaoxing'}:{windowOpen:true,message:'学习通已打开'});
+  }});
+  assert.deepEqual(calls,[base+'/api/state',base+'/api/chaoxing/open']);
+  assert.equal(result.status,'opened');
+});
 test('startup preserves active tasks, directory reads and course syncs',async()=>{
   for(const state of [{syncing:true},{operation:{kind:'catalog'}},...['waiting','running','paused','review','stopping'].map(status=>({tasks:[{status}]}))]){
     let calls=0;const result=await openStudyWindow(base,{fetchImpl:async()=>{calls++;return json(state);}});

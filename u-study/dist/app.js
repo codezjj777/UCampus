@@ -50,12 +50,12 @@
   let state = {courses:[],tasks:[],activity:[],settings:{...defaults},bankCount:0,connected:false,syncing:false,keyPresent:false};
   let apiAvailable = false, demo = localStorage.getItem('ustudy-demo') !== 'false', filter = 'all', layout = localStorage.getItem('ustudy-layout') || 'grid', view = 'courses', demoTask = null, demoTimer = null, toastTimer;
   let apiAccessRequired = false;
-  let pendingBank = null, courseOptionsKey = '', manualEntriesClearing=false, bankExporting=false;
+  let pendingBank = null, courseOptionsKey = '', manualEntriesClearing=false, manualEntriesFeedback='', bankExporting=false;
   let unitCatalog=null,unitsLoading=false,unitOptionsKey='',unitError='';
   let taskStarting=false,progressRefreshInFlight=false;
   const progressRefreshAttempts=new Map(),recentlyFinishedTasks=new Set();
   let aiTestController = null;
-  let settingsServiceError=false,aiServiceError=false;
+  let settingsServiceError=false,aiServiceError=false,settingsOpenVersion=0;
   let shutdownRequested=false,shutdownPending=false,shutdownComplete=false,shutdownController=null;
   const service=UStudyService.createClient({onState:acceptState,onNotice:notice=>toast(notice.message),onConnectionChange:handleServiceConnection});
   const activeStatuses = new Set(['waiting','running','paused','review','stopping']);
@@ -93,12 +93,15 @@
   function renderServiceStatus(){
     renderKeyStatus();
     $('#bank-status').textContent=pendingBank?`已读取 ${pendingBank.length} 条题库记录，保存后生效`:`题库共 ${state.bankCount||0} 条记录，其中 ${state.exerciseBankCount||0} 道完整大题`;
-    $('#export-bank').disabled=demo||bankExporting||!apiAvailable||!state.bankCount;
+    $('#export-bank').disabled=(demo&&document.body.dataset.platform!=='chaoxing')||bankExporting||!apiAvailable||!state.bankCount;
     const manualCount=state.manualEntryCount||0;
-    $('#manual-entry-status').textContent=`已记住 ${manualCount} 个待手动项目`;
-    $('#clear-manual-entries').disabled=demo||manualEntriesClearing||!apiAvailable||!manualCount||!!state.operation||state.syncing||state.tasks.some(task=>activeStatuses.has(task.status));
+    const manualCountLabel=`已记住 ${manualCount} 个待手动项目`;
+    $('#manual-entry-status').textContent=manualEntriesClearing?'正在清除手动项目标记…':manualEntriesFeedback?`${manualCountLabel}。${manualEntriesFeedback}`:manualCountLabel;
+    const clearMarks=$('#clear-manual-entries');
+    clearMarks.disabled=demo||manualEntriesClearing||!apiAvailable||!manualCount||!!state.operation||state.syncing||state.tasks.some(task=>activeStatuses.has(task.status));
+    clearMarks.setAttribute('aria-busy',String(manualEntriesClearing));
     const error=state.storageError||state.credentialError;
-    const message=error||state.operation?.label||'';
+    const message=error||(state.operation?.kind==='chaoxing'?'':state.operation?.label)||'';
     const launchHint='请双击「一键启动.cmd」重新打开工作台。';
     $('#system-status').hidden=!message;$('#system-status').textContent=message;$('#system-status').dataset.error=String(!!error);
     $('#connection-state').innerHTML=`<span class="status-dot ${!apiAvailable||demo||!state.connected?'amber':''}"></span>${apiAccessRequired?'请从启动器打开':!apiAvailable?'本地服务重连中':demo?'演示模式':state.connected?'U校园已连接':'等待登录'}`;
@@ -132,7 +135,8 @@
     return `<div class="cover-illustration"><svg viewBox="0 0 130 110" aria-hidden="true">${arts[cover] || arts.sage}</svg></div>`;
   }
   function decorate(course, index = 0) { return {...{cover:['sage','blue','sand','lavender'][index % 4],english:'YOUR LEARNING JOURNEY',book:course.title?.split(/[·（(]/)[0].slice(0,8) || '我的课程',volume:'U校园 · 课程学习',label:'U校园课程',edition:'已同步的真实课程'},...course}; }
-  function coverHTML(course) { return `<div class="course-cover cover-${escape(course.cover)}"><div class="cover-copy"><span>${escape(course.english)}</span><strong>${escape(course.book)}</strong><small>${escape(course.volume)}</small></div><span class="course-status"><span></span>${course.requiresActivation?'待激活':course.status === 'completed' ? '已完成' : '学习中'}</span>${illustration(course.cover)}</div>`; }
+  function coverHTML(course) { return `<div class="course-cover cover-${escape(course.cover)}"><div class="cover-copy">${course.english ? `<span>${escape(course.english)}</span>` : ''}<strong>${escape(course.book)}</strong><small>${escape(course.volume)}</small></div><span class="course-status"><span></span>${course.requiresActivation?'待激活':course.status === 'completed' ? '已完成' : '学习中'}</span>${illustration(course.cover)}</div>`; }
+  globalThis.UStudyCourseCover = (course, index) => coverHTML(decorate(course, index));
   function courseHTML(raw, index) {
     const c = decorate(raw,index), pct = c.progress === null || c.progress === undefined ? '未提供' : `${c.progress}%`;
     const groupInfo=c.group?`<div class="course-group"><strong>${escape(c.group.name)}</strong><span>${escape(c.group.className)}</span><small>记分周期 ${escape(c.group.period)}</small></div>`:`<div class="course-meta">${icon('graduation')}${escape(c.label)}<span>·</span>${escape(c.edition)}</div>`;
@@ -174,7 +178,6 @@
     const list = tasks(), latest = list[0], busy = latest && activeStatuses.has(latest.status);
     $('#task-dot').hidden = !busy;
     renderUnits();
-    $('#task-hint').textContent = all.find(c=>c.id===$('#task-course').value)?.requiresActivation?'该教程待激活，请先在 U校园完成激活。':demo ? '演示任务在本地运行，不会影响 U校园课程。' : '只处理所选单元中的必修且未完成项目。';
     $('#task-status-label').textContent = latest ? statusNames[latest.status] || latest.status : '等待开始';
     taskView.render(latest,demo);
     setHTML('#task-history-list',list.length ? list.map(t=>`<div class="history-row"><span class="square-icon">${icon('sparkles')}</span><div class="history-title"><strong>${escape(t.courseTitle)}</strong><small>${dateTime(t.createdAt)}${t.unitLabel?` · ${escape(t.unitLabel)}`:''}${demo ? ' · 演示任务' : ''}</small></div><span>${t.answered || 0} 题已填答</span><span class="subtle-tag">${escape(statusNames[t.status] || t.status)}</span></div>`).join('') : '<div class="history-empty">开始一次答题后，记录会出现在这里。</div>');
@@ -188,16 +191,25 @@
     if(key!==unitOptionsKey){$('#task-unit').innerHTML=units.length?units.map(unit=>`<option value="${escape(unit.id)}">${escape(unit.label)}</option>`).join(''):'<option value="">请先读取课程目录</option>';if(catalog)$('#task-unit').value=catalog.activeUnitId;unitOptionsKey=key;}
     const valid=demo||catalog&&catalog.activeUnitId===$('#task-unit').value;
     const requirementsPending=catalog?.availability==='pending';
-    $('#directory-preview').hidden=demo||!catalog||!valid;
+    $('#directory-preview').hidden=demo||!catalog||!valid||!!unitError;
+    $('#directory-login').hidden=demo||unitsLoading||!unitError.includes('登录');
     setHTML('#directory-preview-content',catalog&&valid?`<p>${escape(catalog.account?`来源账号：${catalog.account}`:'来源：程序专用窗口')}</p><p>${escape(catalog.heading||'')} · ${catalog.entries?.length||0} 个目录项目</p>${catalog.sourceURL?`<a href="${escape(UStudy.safeCourseUrl(catalog.sourceURL)||'#')}" target="_blank" rel="noopener noreferrer">打开来源目录 ↗</a>`:''}<ul>${(catalog.entries||[]).map(entry=>`<li title="${escape(entry.rowText||'')}"><strong>${escape([...entry.path,entry.title].filter((name,index,all)=>index===0||name!==all[index-1]).join(' / '))}</strong><span>${escape(entry.requiredLabel||'未标必修')} · ${escape(entry.status||'状态未读取')}</span></li>`).join('')}</ul>`:'');
-    $('#task-course').disabled=unitsLoading||busy;
+    $('#task-course').disabled=unitsLoading||taskStarting;
     $('#task-unit').disabled=!units.length||unitsLoading||busy;
     $('#load-units').disabled=demo||!course||course.requiresActivation||unitsLoading||busy;
     $('#load-units').textContent=unitsLoading?'读取中…':'读取目录';
     $('#task-unit-summary').textContent=unitsLoading?(requirementsPending?'目录已出现，正在等待必修要求和完成状态载入…':'正在读取所选单元的真实目录…'):'';
     if(!unitsLoading&&!unitError)$('#task-unit-summary').textContent=demo?'仅用于体验本地示例题。':catalog&&valid?`必修 ${catalog.summary.required} 项 · 已完成 ${catalog.summary.completed} 项 · 待处理 ${catalog.summary.pending} 项${catalog.summary.unknown?` · 状态待核对 ${catalog.summary.unknown} 项`:''}。跳过选修和已完成项目。`:'请点击「读取目录」，再选择要处理的单元。';
     else if(unitError&&!unitsLoading)$('#task-unit-summary').textContent=unitError;
-    $('#start-task').disabled=!course||course.requiresActivation||busy||unitsLoading||!valid||!demo&&(catalog?.summary.required===0||requirementsPending);
+    $('#start-task').disabled=!course||course.requiresActivation||busy||unitsLoading||!valid||!demo&&(!!unitError||catalog?.summary.required===0||requirementsPending);
+    let hint='只处理所选单元中的必修且未完成项目。';
+    if(taskStarting)hint='正在启动答题任务…';
+    else if(unitsLoading)hint='正在读取目录，读取结束后可选择单元。';
+    else if(state.syncing||state.operation?.kind==='sync')hint='正在同步课程进度，同步结束后可读取目录或开始任务。';
+    else if(busy)hint=state.operation?.label?`正在${state.operation.label}，结束后可开始新任务。`:'当前任务仍在进行，可在右侧查看任务进度。';
+    else if(course?.requiresActivation)hint='该教程待激活，请先在 U校园完成激活。';
+    else if(demo)hint='演示任务在本地运行，不会影响 U校园课程。';
+    $('#task-hint').textContent=hint;
     if(!unitsLoading&&!unitError&&!demo&&catalog&&valid&&!catalog.summary.required)$('#task-unit-summary').textContent=requirementsPending?'目录暂时全部显示「已锁定」，必修要求尚未载入；请稍后重试或选择其他单元。':'未读取到必修标记，请先核对目录明细中的来源账号和课程班级，再重新读取。';
   }
   async function loadUnits(unitId){
@@ -210,17 +222,41 @@
         const result=await api('/units',{courseId,...(selected?{unitId:selected}:{})});
         if($('#task-course').value!==courseId)return;
         unitCatalog=result;unitOptionsKey='';renderUnits();selected=result.activeUnitId;
-        if(result.availability!=='pending'||Date.now()>=deadline)break;
+        if(result.availability!=='pending'||Date.now()>=deadline){
+          const label=result.units.find(unit=>unit.id===selected)?.label||'当前单元';
+          if(result.availability==='pending')toast(`${label} 目录仍显示已锁定，请稍后重试。`);
+          else{
+            toast(`已读取 ${label} 目录，共 ${result.entries.length} 项，其中必修 ${result.summary.required} 项。`);
+            if(!result.summary.required)$('#directory-preview').open=true;
+          }
+          break;
+        }
         await new Promise(resolve=>setTimeout(resolve,1500));
       }
-    }catch(error){unitError=error.message;}
+    }catch(error){unitError=`目录读取失败：${error.message}`;toast(unitError);}
     finally{unitsLoading=false;renderUnits();refreshFinishedCourseProgress();}
   }
 
   function renderAll() { renderCourses(); renderActivity(); renderTasks(); }
+  let platformSelected = false, platformSave = Promise.resolve();
+  function showPlatform(platform) {
+    document.body.dataset.platform = platform;
+    for (const button of $$('[data-select-platform]')) button.setAttribute('aria-pressed', String(button.dataset.selectPlatform === platform));
+    document.title = platform === 'chaoxing' ? '学习通 · ' + $('#chaoxing-breadcrumb').textContent : 'U Study · ' + $('#breadcrumb-current').textContent;
+  }
+  for (const button of $$('[data-select-platform]')) button.addEventListener('click', () => {
+    const platform = button.dataset.selectPlatform;
+    if (platform === document.body.dataset.platform) return;
+    platformSelected = true;
+    showPlatform(platform);
+    platformSave = platformSave.then(() => api('/platform', {platform})).catch(() => toast('已切换当前工作台。平台偏好保存失败，重启时将使用上次保存的选择。'));
+  });
   function switchView(next) { view=next; $('#courses-view').hidden=next!=='courses';$('#tasks-view').hidden=next!=='tasks';$$('.nav-item[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===next));$('#breadcrumb-current').textContent=next==='courses'?'我的课程':'自动答题';document.title=`U Study · ${next==='courses'?'我的课程':'自动答题'}`;if(next==='tasks')renderTasks(); }
   function openDialog(id) { const d = $(id); if(!d.open)d.showModal(); }
   function openSettings() {
+    if($('#settings-dialog').open)return;
+    settingsOpenVersion++;
+    manualEntriesFeedback='';
     resetAIConnectionTest();
     const s = {...defaults,...state.settings};
     for (const [id,key] of [['ai-enabled','aiEnabled'],['auto-submit','autoSubmit']]) $('#'+id).checked=s[key];
@@ -229,6 +265,17 @@
     renderKeyStatus();
     $('#bank-status').textContent=pendingBank?`已选择 ${pendingBank.length} 道题目，保存后生效`:`已导入 ${state.bankCount} 道真实题目`;
     $('#settings-error').hidden=true;settingsServiceError=false;renderServiceStatus();$('#ai-fields').classList.toggle('inactive',!s.aiEnabled);openDialog('#settings-dialog');
+  }
+  function readSettingsForm(){
+    return {
+      aiEnabled:$('#ai-enabled').checked,endpoint:$('#api-endpoint').value.trim(),model:$('#api-model').value.trim(),
+      autoSubmit:$('#auto-submit').checked,oralMode:$('#oral-mode').value,
+      questionSelector:$('#question-selector').value.trim(),nextSelector:$('#next-selector').value.trim(),submitSelector:$('#submit-selector').value.trim()
+    };
+  }
+  function hasSettingsDraft(){
+    const saved={...defaults,...state.settings};
+    return !!pendingBank||!!$('#api-key').value.trim()||Object.entries(readSettingsForm()).some(([key,value])=>value!==saved[key]);
   }
   function resetAIConnectionTest(){
     aiTestController?.abort();aiTestController=null;
@@ -257,6 +304,7 @@
     finally{if(aiTestController===controller){aiTestController=null;button.disabled=false;button.classList.remove('spinning');button.setAttribute('aria-busy','false');button.innerHTML=icon('refresh')+'测试连接';}}
   }
   function refreshFinishedCourseProgress(){
+    if(document.body.dataset.platform==='chaoxing')return;
     const known=new Set(state.tasks.map(task=>task.id));
     for(const id of progressRefreshAttempts.keys())if(!known.has(id))progressRefreshAttempts.delete(id);
     for(const id of recentlyFinishedTasks)if(!known.has(id))recentlyFinishedTasks.delete(id);
@@ -308,7 +356,12 @@
     const unitId=$('#task-unit').value;
     if(unitsLoading||unitCatalog?.courseId!==c.id||unitCatalog.activeUnitId!==unitId){toast('请先读取目录并选择单元。');return;}
     if($('#start-task').disabled||taskStarting)return;taskStarting=true;$('#start-task').disabled=true;
-    try{const result=await api('/tasks',{courseId:c.id,unitId});state.tasks=[result.task,...state.tasks.filter(x=>x.id!==result.task.id)];renderTasks();toast('必修任务已启动，请留意 U校园窗口。');}catch(e){toast(e.message);}finally{taskStarting=false;renderUnits();refreshFinishedCourseProgress();}
+    try{
+      const {task}=await api('/tasks',{courseId:c.id,unitId});
+      // A short task can finish on the event stream before its POST returns.
+      if(!state.tasks.some(existing=>existing.id===task.id))state.tasks=[task,...state.tasks];
+      renderTasks();toast('必修任务已启动，请留意 U校园窗口。');
+    }catch(e){toast(e.message);}finally{taskStarting=false;renderUnits();refreshFinishedCourseProgress();}
   }
   async function taskAction(action) {
     const current=tasks()[0];if(!current)return;
@@ -338,10 +391,22 @@
   $('#shutdown-retry').addEventListener('click',()=>{void safeExit();});
   $('#clear-manual-entries').addEventListener('click',async()=>{
     if($('#clear-manual-entries').disabled)return;
+    const dialog=$('#settings-dialog'),openVersion=settingsOpenVersion;
+    manualEntriesFeedback='';
     manualEntriesClearing=true;renderServiceStatus();
-    try{const result=await api('/manual-entries/clear',{});state.manualEntryCount=result.manualEntryCount;toast(`已清除 ${result.cleared} 个标记，下次运行将重新检测。`);}
-    catch(error){toast(error.message);}
-    finally{manualEntriesClearing=false;renderServiceStatus();}
+    try{
+      const result=await api('/manual-entries/clear',{});
+      state.manualEntryCount=result.manualEntryCount;
+      manualEntriesFeedback=`已清除 ${result.cleared} 个标记，下次运行将重新检测。`;
+      if(!shutdownRequested&&dialog.open&&settingsOpenVersion===openVersion&&!hasSettingsDraft())dialog.close();
+    }catch(error){manualEntriesFeedback=`清除失败。${error.message}`;}
+    finally{
+      manualEntriesClearing=false;
+      if(!shutdownRequested){
+        renderServiceStatus();
+        if(!dialog.open)toast(manualEntriesFeedback);
+      }
+    }
   });
   for(const id of ['api-endpoint','api-model','api-key'])$('#'+id).addEventListener('input',resetAIConnectionTest);
   $('#settings-dialog').addEventListener('close',resetAIConnectionTest);
@@ -361,7 +426,7 @@
   });
   $('#settings-form').addEventListener('submit',async e=>{
     e.preventDefault();const button=$('#settings-form button[type=submit]');if(button.disabled)return;button.disabled=true;button.textContent='保存中…';
-    const s={aiEnabled:$('#ai-enabled').checked,endpoint:$('#api-endpoint').value.trim(),model:$('#api-model').value.trim(),autoSubmit:$('#auto-submit').checked,oralMode:$('#oral-mode').value,questionSelector:$('#question-selector').value.trim(),nextSelector:$('#next-selector').value.trim(),submitSelector:$('#submit-selector').value.trim()};
+    const s=readSettingsForm();
     try{
       if(s.aiEnabled&&(!UStudy.validateEndpoint(s.endpoint)||!s.model))throw new Error('请填写有效的 HTTPS 接口地址和模型名称。');
       const apiKey=$('#api-key').value.trim();
@@ -371,11 +436,13 @@
     finally{button.disabled=false;button.textContent='保存设置';}
   });
   $$('dialog').forEach(d=>d.addEventListener('click',e=>{if(e.target===d){const r=d.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();}}));
-  document.addEventListener('keydown',e=>{if(e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)&&!document.querySelector('dialog[open]')){e.preventDefault();switchView('courses');$('#course-search').focus();}});
+  document.addEventListener('keydown',e=>{if(document.body.dataset.platform!=='chaoxing'&&e.key==='/'&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)&&!document.querySelector('dialog[open]')){e.preventDefault();switchView('courses');$('#course-search').focus();}});
   function acceptState(next) {
     if(shutdownRequested)return;
+    if(!platformSelected && next.platform && next.platform !== document.body.dataset.platform) showPlatform(next.platform);
     const previous=state.lastSynced,previousTasks=new Map(state.tasks.map(task=>[task.id,task.status])),connectionChanged=state.connected!==next.connected||state.windowOpen!==next.windowOpen||state.syncing!==next.syncing;
     state={...state,...next};if(!state.windowOpen)recentlyFinishedTasks.clear();
+    if(state.operation?.kind==='chaoxing'&&state.operation.phase)window.dispatchEvent(new window.CustomEvent('ustudy-chaoxing-phase',{detail:state.operation}));
     const info=next.appInfo,modified=$('#app-modified');
     $('#app-version').textContent=info?.version?`版本 v${info.version}`:'版本未知';
     modified.textContent=info?.modifiedAt||'—';if(info?.modifiedAt)modified.setAttribute('datetime',info.modifiedAt);else modified.removeAttribute('datetime');
@@ -389,6 +456,6 @@
   }
   window.addEventListener('pagehide',()=>{service.stop();shutdownController?.abort();clearTimeout(demoTimer);});
   window.addEventListener('pageshow',event=>{if(event.persisted&&!shutdownRequested)void service.start().catch(()=>{});});
-  for(const event of ['online','focus'])window.addEventListener(event,()=>{if(!shutdownRequested&&!service.isConnected())void service.ensureConnected().catch(()=>{});});
+  for(const event of ['online','focus'])window.addEventListener(event,()=>{if(!shutdownRequested)void service.request('/state').catch(()=>{});});
   initialize();
 })();

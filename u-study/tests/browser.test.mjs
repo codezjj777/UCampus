@@ -47,6 +47,7 @@ import {oralBrowserCases} from './oral-browser.mjs';
 import {roleplayBrowserCases} from './roleplay-browser.mjs';
 import {courseNavigationBrowserCases} from './course-navigation-browser.mjs';
 import {courseProgressBrowserCases} from './course-progress-browser.mjs';
+import {verifyManualEntryReset} from './manual-entry-reset-browser.mjs';
 
 const fixtureHTML=`<!doctype html><html><body>
 <style>#mask{position:fixed;inset:0;z-index:20;background:#ddd}fieldset{margin-top:40px}.courses-unit_taskStateContainer{position:absolute;left:250px}</style>
@@ -117,6 +118,7 @@ test('isolated real-browser integration',async t=>{
         const exported=JSON.parse(await readFile(file,'utf8'));assert.deepEqual(exported,[exercise]);assert.deepEqual(Core.validateBank(exported),[exercise]);
       }finally{store.data.bank=previous;store.changed({persist:false});await page.close();}
     });
+    await t.test('manual entry reset shows its progress and exposes the workbench again on success',()=>verifyManualEntryReset(context,base,store));
     await t.test('delayed inputs, iframe questions, popup navigation and directory status work in a real layout',async()=>{
       const page=await context.newPage();await page.goto(fixtureBase);
       assert.equal((await page.evaluate(readLearningStateFromDOM)).loading,true);

@@ -4,7 +4,10 @@ export const VOCABULARY_HANDLER='vocabulary-cards-v1';
 export function isVocabularyEntry(scope){
   try{
     const [unit,path,title]=JSON.parse(scope.entryKey),clean=value=>String(value||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
-    return (!scope.unitId||scope.unitId===unit)&&Array.isArray(path)&&path.some(part=>clean(part)==='vocabulary')&&['new words','phrases','proper nouns'].includes(clean(title));
+    if(scope.unitId&&scope.unitId!==unit||!Array.isArray(path))return false;
+    const leaf=clean(title);
+    if(leaf==='vocabulary')return true;
+    return path.some(part=>clean(part)==='vocabulary')&&['new words','phrases','proper nouns'].includes(leaf);
   }catch{return false;}
 }
 

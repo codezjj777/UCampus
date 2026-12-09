@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { Store } from './store.mjs';
 import { Automation } from './automation.mjs';
+import {openChaoxing, openChaoxingAnswer, publicChaoxingCourse, refreshChaoxingCourse, runChaoxing, runSelectedChaoxing, syncChaoxingCourses} from './chaoxing.mjs';
 import { testAIConnection } from './ai-connection.mjs';
 import * as UStudy from './shared/core.mjs';
 import {validateSettings} from './settings.mjs';
@@ -69,12 +70,24 @@ export function createApp({store,automation,port=4173,staticRoot=path.join(ROOT,
         if(closing&&!['/api/shutdown','/api/health','/api/state'].includes(pathname)){json(res,503,{error:'程序正在安全退出，请稍候。'});return;}
         if(pathname.startsWith('/api/study-time/')){await handleStudyTimeRequest(req,res,pathname,learning,json);return;}
         if(req.method==='GET'&&pathname==='/api/state'){json(res,200,store.publicState());return;}
+        if(req.method==='GET'&&pathname==='/api/chaoxing/courses'){
+          json(res,200,{courses:(store.data.chaoxingCourses||[]).map(publicChaoxingCourse)});return;
+        }
         if(req.method==='GET'&&pathname==='/api/bank/export'){json(res,200,store.data.bank);return;}
         if(req.method==='GET'&&pathname==='/api/events'){
           res.writeHead(200,{...securityHeaders,'Content-Type':'text/event-stream','Cache-Control':'no-store','Connection':'keep-alive','X-Accel-Buffering':'no'});res.flushHeaders();hub.add(res);return;
         }
         if(req.method!=='POST'){json(res,405,{error:'不支持此请求方法。'});return;}
         const input=await body(req,pathname==='/api/settings'?128*1024*1024:MAX_BODY);
+        if(pathname==='/api/platform'){
+          if(!['ucampus','chaoxing'].includes(input.platform))throw new Error('学习平台无效。');
+          await store.enqueue(async()=>{
+            await store.persist({...store.data,platform:input.platform});
+            store.data.platform=input.platform;
+            store.changed({persist:false});
+          });
+          json(res,200,{platform:input.platform});return;
+        }
         if(pathname==='/api/shutdown'){
           if(typeof onShutdown!=='function'){json(res,503,{error:'当前服务不支持通过启动器关闭。'});return;}
           closing=true;
@@ -84,6 +97,32 @@ export function createApp({store,automation,port=4173,staticRoot=path.join(ROOT,
           json(res,202,{accepted:true,...(beforeShutdown?{saved:true}:{})});return;
         }
         if(pathname==='/api/connect'){json(res,200,await automation.connect());return;}
+        if(['/api/chaoxing/open','/api/chaoxing/open-answer','/api/chaoxing/run','/api/chaoxing/sync','/api/chaoxing/progress','/api/chaoxing/run-item'].includes(pathname)){
+          const isProgress=pathname.endsWith('/progress');
+          const isItem=pathname.endsWith('/run-item');
+          const course=input.courseId?(store.data.chaoxingCourses||[]).find(item=>item.id===input.courseId):null;
+          if((input.courseId||isProgress||isItem)&&!course)throw new Error('找不到所选学习通课程，请重新同步。');
+          const controller=new AbortController();
+          const disconnect=()=>{if(!res.writableFinished)controller.abort();};
+          requestControllers.add(controller);
+          res.once('close',disconnect);
+          try{
+            const result=await operations.run('chaoxing',signal=>{
+              if(pathname.endsWith('/sync'))return syncChaoxingCourses(automation,store,signal);
+              if(pathname.endsWith('/open'))return openChaoxing(automation,course,signal);
+              if(pathname.endsWith('/open-answer'))return openChaoxingAnswer(automation,course,signal);
+              if(isProgress)return refreshChaoxingCourse(automation,store,course,signal);
+              if(isItem)return runSelectedChaoxing(automation,store,course,input,signal,{onPhase:phase=>{
+                if(signal.aborted||store.operation?.kind!=='chaoxing')return;
+                store.operation={...store.operation,courseId:course.id,entryKey:input.entryKey,phase};
+                store.changed({persist:false});
+              }});
+              return runChaoxing(automation,store,signal,course?.id);
+            },{signal:controller.signal,timeoutMs:isProgress?60000:0});
+            if(!res.destroyed)json(res,200,result);
+          }finally{requestControllers.delete(controller);res.off('close',disconnect);}
+          return;
+        }
         if(pathname==='/api/lesson/inspect'){
           if(typeof input.taskId!=='string'||!/^[-\w]{1,100}$/.test(input.taskId))throw new Error('只读题页检测的任务标识无效。');
           json(res,200,await automation.inspectCurrentLesson({taskId:input.taskId}));return;
@@ -137,8 +176,8 @@ export function createApp({store,automation,port=4173,staticRoot=path.join(ROOT,
           if(input.oralReplacement!==undefined&&(!input.oralReplacement||typeof input.oralReplacement!=='object'||Array.isArray(input.oralReplacement)||typeof input.oralReplacement.entryKey!=='string'||input.oralReplacement.entryKey.length>5000||!/^[a-f0-9]{64}$/.test(input.oralReplacement.recordingKey||'')||!/^[a-f0-9]{64}$/.test(input.oralReplacement.draftKey||'')))throw new Error('口语替换参数无效。');
           const task=input.oralReplacement?automation.startTask(input.courseId,input.unitId,{oralReplacement:input.oralReplacement}):automation.startTask(input.courseId,input.unitId);json(res,202,{task});return;
         }
-        const match=pathname.match(/^\/api\/tasks\/([\w-]+)\/(pause|resume|stop|replace-oral)$/);
-        if(match){json(res,200,{task:automation.controlTask(match[1],match[2])});return;}
+        const match=pathname.match(/^\/api\/tasks\/([\w-]+)\/(pause|resume|stop|replace-oral|recheck-directory)$/);
+        if(match){json(res,200,{task:match[2]==='recheck-directory'?await automation.recheckDirectory(match[1]):automation.controlTask(match[1],match[2])});return;}
         json(res,404,{error:'接口不存在。'});return;
       }
       if(!['GET','HEAD'].includes(req.method)){json(res,405,{error:'不支持此请求方法。'});return;}

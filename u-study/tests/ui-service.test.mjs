@@ -33,6 +33,7 @@ function fixture(t,{courses=[],unitSummary={required:33,completed:2,pending:31,u
       if(url==='/api/sync')return syncError?json({error:'离线同步失败'},503):json({accepted:true},202);
       if(url==='/api/settings'){if(saveError)return json({error:'数据未能保存到磁盘，请重试。'},507);backend.settings={...backend.settings,...JSON.parse(options.body).settings};return json({...backend,keyPresent:true});}
       if(url==='/api/manual-entries/clear'){const cleared=backend.manualEntryCount;backend.manualEntryCount=0;return json({cleared,manualEntryCount:0});}
+      if(url==='/api/units'&&unitAvailability[unitReadCount]==='login'){unitReadCount++;return json({error:'登录已失效，请在 U校园窗口完成登录。'},400);}
       if(url==='/api/units'){const input=JSON.parse(options.body),availability=unitAvailability[Math.min(unitReadCount++,unitAvailability.length-1)]||'ready';return json({courseId:input.courseId,units:[{id:'unit4',label:'Unit 4'},{id:'unit5',label:'Unit 5'}],activeUnitId:input.unitId||'unit4',availability,summary:availability==='pending'?{required:0,completed:0,pending:0,unknown:0}:unitSummary,account:'测试账号',heading:'Horns of a dilemma',sourceURL:'https://ucloud.unipus.cn/app/cmgt/resource-detail/42',entries:[{title:'Exercise 1',path:['Active reading'],required:true,requiredLabel:'必修',status:'未开始'}]});}
       if(url==='/api/tasks'){const input=JSON.parse(options.body);return json({task:{id:'test-task',...input,status:'waiting',logs:[],answered:0}});}
       throw new Error('unexpected request');
@@ -100,12 +101,31 @@ test('switching courses clears a previously loaded unit instead of reusing the o
   f.click(query('#load-units'));await idle();await idle();assert.equal(query('#start-task').disabled,false);
   query('#task-course').value='course-two';query('#task-course').dispatchEvent(new f.window.Event('change',{bubbles:true}));assert.equal(query('#start-task').disabled,true);assert.equal(query('#task-unit').value,'');
 });
+test('continue checking a finished vocabulary page requests only its directory status',async t=>{
+  const f=fixture(t);await idle();f.recover();await f.reconnect();
+  const task={id:'finished-vocab',status:'failed',directoryReviewPending:true,logs:[],manualItems:[]};
+  await f.setState({tasks:[task]});
+  const button=f.document.querySelector('[data-task-action="recheck-directory"]');
+  assert.equal(button.textContent.trim(),'继续核对');f.click(button);await idle();
+  assert.equal(f.calls.filter(call=>call.url==='/api/tasks/finished-vocab/recheck-directory').length,1);
+  assert.equal(f.calls.filter(call=>call.url==='/api/tasks').length,0);
+});
 
 test('zero required items are visible as a source-check problem and cannot start answering',async t=>{
   const f=fixture(t,{courses:[{id:'course-one',title:'Course one'}],unitSummary:{required:0,completed:0,pending:0,unknown:0}});await idle();f.recover();await f.reconnect();await idle();const query=selector=>f.document.querySelector(selector);
   f.click(query('#load-units'));await idle();await idle();assert.equal(query('#start-task').disabled,true);assert.match(query('#task-unit-summary').textContent,/未读取到必修标记/);assert.equal(query('#directory-preview').hidden,false);assert.match(query('#directory-preview-content').textContent,/测试账号/);assert.match(query('#directory-preview-content').textContent,/Active reading.*Exercise 1/);
 });
 
+test('re-reading a directory reports each result and lets the user recover from an expired login',async t=>{
+  const f=fixture(t,{courses:[{id:'book',title:'Book'}],unitAvailability:['ready','login','ready']});
+  await idle();f.recover();await f.reconnect();
+  const query=selector=>f.document.querySelector(selector);
+  const read=async()=>{f.click(query('#load-units'));await idle();await idle();};
+  await read();assert.match(query('#toast').textContent,/已读取 Unit 4/);
+  await read();assert.match(query('#task-unit-summary').textContent,/目录读取失败.*登录已失效/);
+  assert.equal(query('#directory-login').hidden,false);assert.equal(query('#start-task').disabled,true);assert.equal(query('#directory-preview').hidden,true);
+  await read();assert.equal(query('#directory-login').hidden,true);assert.equal(query('#start-task').disabled,false);assert.equal(query('#directory-preview').hidden,false);
+});
 test('the unit picker waits through locked placeholders and pins the unit during the retry',async t=>{
   const f=fixture(t,{courses:[{id:'course-one',title:'Course one'}],unitAvailability:['pending','ready']});await idle();f.recover();await f.reconnect();await idle();const query=selector=>f.document.querySelector(selector);
   f.click(query('#load-units'));await idle();await idle();assert.equal(query('#start-task').disabled,true);assert.match(query('#task-unit-summary').textContent,/等待必修要求和完成状态/);
@@ -152,7 +172,18 @@ test('manual entry reset is visible, disabled during a task and clears only the 
   f.click(button);await idle();await idle();
   assert.equal(f.calls.filter(call=>call.url==='/api/manual-entries/clear').length,1);
   assert.match(f.document.querySelector('#manual-entry-status').textContent,/0/);assert.equal(button.disabled,true);
+  assert.equal(f.document.querySelector('#settings-dialog').open,false);
   assert.match(f.document.querySelector('#toast').textContent,/下次运行将重新检测/);
+});
+
+test('manual entry reset shows the result inside settings while retaining unsaved edits',async t=>{
+  const f=fixture(t,{manualEntryCount:2});await idle();f.recover();await f.reconnect();f.fill();
+  const model=f.document.querySelector('#api-model');model.value='unsaved-model';
+  f.click(f.document.querySelector('#clear-manual-entries'));await idle();await idle();
+  assert.equal(f.document.querySelector('#settings-dialog').open,true);
+  assert.equal(model.value,'unsaved-model');
+  assert.match(f.document.querySelector('#manual-entry-status').textContent,/已清除 2 个标记/);
+  assert.equal(f.calls.filter(call=>call.url==='/api/settings').length,0);
 });
 
 test('finished tasks coalesce into one progress sync after the browser operation is released and update percentages only from the returned state',async t=>{

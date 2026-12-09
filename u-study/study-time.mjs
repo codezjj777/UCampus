@@ -30,6 +30,10 @@ export function studyTimeGoalReached(task) {
   return task.mode === 'platform-total' ? task.platformSeconds >= target : task.platformSeconds - task.baselineSeconds >= target;
 }
 
+function usesGradeCredit(task, report) {
+  return task.creditSource === 'grades' || task.creditKey.startsWith('grades:') || (!task.creditKey && !report.credit);
+}
+
 export class StudyTimeController {
   constructor({ directory, courses = () => [], browser, browserAccess, storage, readGrades = readStudyTimeGrades, pollMs = 2000, keepAliveMs = 20 * 60000, creditStallMs = 6 * 60000, gradePollMs = 120000, gradeStallMs = 20 * 60000, now = Date.now, monotonic = () => performance.now() } = {}) {
     this.storage = storage || new StudyTimeStore(directory); this.courses = courses;
@@ -116,40 +120,42 @@ export class StudyTimeController {
     task.creditNote = note;
     if (log && note) this.storage.log(task, note, 'warning');
   }
-  async taskCredit(task, report, signal, initial = false) {
-    const fromGrades = task.creditSource === 'grades' || task.creditKey.startsWith('grades:');
-    const canSelectGrades = task.mode !== 'session' && !report.credit && !task.creditKey;
-    if (!fromGrades && !canSelectGrades) {
-      if (!initial && this.now() < this.nextPageCreditReadAt) return null;
-      this.nextPageCreditReadAt = this.now() + this.gradePollMs;
-      return report.credit ? { ...report.credit, source: 'page' } : null;
-    }
-    if (!initial && this.now() < this.nextGradeReadAt) return null;
-    let grades; const startedAt = this.now();
+  readPageCredit(report, initial = false) {
+    const now = this.now();
+    if (!initial && now < this.nextPageCreditReadAt) return null;
+    this.nextPageCreditReadAt = now + this.gradePollMs;
+    return report.credit ? { ...report.credit, source: 'page' } : null;
+  }
+  async readGradeCredit(task, signal, initial = false) {
+    const startedAt = this.now();
+    let credit;
     if (initial || !task.creditNote) this.creditNote(task, '正在从综合成绩核对本教材必修学习时长…');
-    try { grades = await this.readProgressReport(this.course(task.courseId), signal); }
-    catch (error) {
+    try {
+      const grades = await this.readProgressReport(this.course(task.courseId), signal);
+      credit = studyTimeGradeCredit(this.course(task.courseId), grades);
+    } catch (error) {
       signal?.throwIfAborted(); this.gradePreviousConfirmedAt = null;
       this.nextGradeReadAt = this.now() + Math.min(30000, this.gradePollMs);
-      if (error.status === 409 && task.baselineSeconds !== null) {
-        this.creditNote(task, '平台时长核对暂缓：答题或课程读取正在进行，空闲后会继续核对；上次确认值保持不变。', true);
+      const required = task.mode !== 'session';
+      if (error.status === 409 && (!required || task.baselineSeconds !== null)) {
+        this.creditNote(task, '平台时长核对暂缓，答题或课程读取结束后会重试。', true);
         return null;
       }
       const temporaryReadFailure = /未读到「综合成绩|暂时没有响应|超时|网络/.test(error.message || '');
-      if (initial || error.code === 'STUDY_TIME_REVIEW' && !temporaryReadFailure || ++this.gradeFailures >= 3) {
+      if (required && (initial || (error.code === 'STUDY_TIME_REVIEW' && !temporaryReadFailure) || ++this.gradeFailures >= 3)) {
         this.creditNote(task, '综合成绩时长尚未核对成功，请处理原因后点击「继续学习」。');
         throw new Error(`当前页面未提供可核对的已学时长，综合成绩核对未完成：${error.message || '暂时无法读取'}。请核对后点击「继续学习」。`);
       }
-      this.creditNote(task, '综合成绩暂时未能读取，将稍后重试；上次确认值保持不变。', true);
+      this.creditNote(task, '综合成绩暂时未能读取，将稍后重试。', true);
       return null;
     }
     signal?.throwIfAborted();
-    const credit = studyTimeGradeCredit(this.course(task.courseId), grades), now = this.now();
+    const now = this.now();
     if (task.platformSeconds !== null && credit.seconds === task.platformSeconds) {
       if (this.gradePreviousConfirmedAt !== null) this.gradeUnchangedMs += Math.max(0, Math.min(now - this.gradePreviousConfirmedAt, this.gradePollMs * 2));
     } else this.gradeUnchangedMs = 0;
     this.gradePreviousConfirmedAt = now; this.gradeFailures = 0; this.nextGradeReadAt = initial ? now + this.gradePollMs : Math.max(startedAt + this.gradePollMs, now + 1000);
-    this.creditNote(task, ''); return credit;
+    return credit;
   }
   async start(input) {
     await this.ready();
@@ -180,8 +186,14 @@ export class StudyTimeController {
       const report = resume ? await this.browser.resume(course, task, controller.signal) : await this.browser.openActivity(course, task, controller.signal);
       controller.signal.throwIfAborted();
       if (!report.ready || report.notices?.length) throw new Error(report.issue || '学习页面尚未就绪。');
-      if (task.mode !== 'session' && !report.credit && !task.creditKey) this.storage.log(task, '学习页未显示已学时长，正在读取综合成绩中的本教材必修学习时长。');
-      const credit = await this.taskCredit(task, report, controller.signal, true);
+      const fromGrades = usesGradeCredit(task, report);
+      const checkInBackground = fromGrades && task.mode === 'session';
+      let credit = null;
+      if (!fromGrades) credit = this.readPageCredit(report, true);
+      else if (!checkInBackground) {
+        if (!task.creditKey) this.storage.log(task, '学习页未显示已学时长，正在读取综合成绩中的本教材必修学习时长。');
+        credit = await this.readGradeCredit(task, controller.signal, true);
+      }
       controller.signal.throwIfAborted();
       if (task.mode !== 'session' && !credit && task.baselineSeconds === null) throw new Error('尚未核对平台时长，请稍后点击「继续学习」。');
       if (task.mode !== 'session' && !credit && task.creditSource !== 'grades') throw new Error('原任务页面的时长统计暂未恢复，请核对后继续。');
@@ -194,7 +206,11 @@ export class StudyTimeController {
       if (task.mode !== 'session') this.storage.log(task, '平台时长每 2 分钟核对一次，精确到秒；成绩查询期间继续累计正常驻留。');
       if (task.keepAlive) this.storage.log(task, '已启用每 20 分钟一次的轻量页面活动，同时持续检测超时提示。');
       await this.persist(); controller.signal.throwIfAborted();
-      if ((task.mode === 'session' || credit) && studyTimeGoalReached(task)) await this.finish(task); else this.schedule();
+      if ((task.mode === 'session' || credit) && studyTimeGoalReached(task)) await this.finish(task);
+      else {
+        if (checkInBackground) this.checkGrades(task, controller.signal);
+        this.schedule();
+      }
     }).catch(async error => {
       if (controller.signal.aborted || ['stopped', 'paused', 'interrupted'].includes(task.status)) return;
       task.status = 'review'; this.storage.log(task, error.message || '学习任务需要核对。', 'warning');
@@ -203,11 +219,20 @@ export class StudyTimeController {
   }
   acceptCredit(task, credit, initial = false) {
     if (!credit) return;
-    if (task.creditKey && task.creditKey !== credit.key) throw new Error('页面的时长统计范围发生变化，请核对后继续。');
-    if (task.platformSeconds !== null && credit.seconds < task.platformSeconds) throw new Error('平台时长比上次读取值减少，可能切换了统计范围，请核对后继续。');
+    let issue = '';
+    if (task.creditKey && task.creditKey !== credit.key) issue = '平台时长统计范围发生变化';
+    else if (task.platformSeconds !== null && credit.seconds < task.platformSeconds) issue = '平台时长比上次读取值减少';
+    if (issue) {
+      if (task.mode !== 'session' || credit.source !== 'grades') throw new Error(`${issue}，请核对后继续。`);
+      this.creditNote(task, `${issue}，稍后会重新核对。`, true);
+      return;
+    }
     const now = this.now();
     if (task.platformSeconds === null || credit.seconds > task.platformSeconds) this.lastCreditGrowthAt = now;
-    if (task.baselineSeconds === null) task.baselineSeconds = credit.seconds;
+    if (task.baselineSeconds === null) {
+      task.baselineSeconds = credit.seconds;
+      if (task.mode === 'session') this.storage.log(task, `首次核对的平台时长为 ${duration(credit.seconds)}。平台新增从这次核对起计算。`);
+    }
     task.platformSeconds = credit.seconds; task.platformCheckedAt = now; task.creditKey = credit.key; this.lastCreditReadAt = now;
     task.creditSource = credit.source || 'page'; task.creditLabel = credit.label || ''; this.creditNote(task, '');
     if (initial && task.mode !== 'session') this.storage.log(task, `已读取平台时长：${duration(credit.seconds)}（${credit.label}）。`);
@@ -219,17 +244,17 @@ export class StudyTimeController {
     if (!error.preservePage) await this.browser.suspend().catch(() => {});
     await this.storage.save().catch(() => {});
   }
-  checkGrades(task, report, signal) {
+  checkGrades(task, signal) {
     if (this.gradeCheckPending || this.now() < this.nextGradeReadAt || task.status !== 'running' || signal?.aborted || this.finishingTask) return;
     // This work owns a separate tab. Do not make the page/dwell poll await it.
     const recoveryCount = task.recoveries;
     this.gradeCheckPending = Promise.resolve().then(async () => {
-      const credit = await this.taskCredit(task, report, signal); signal?.throwIfAborted();
+      const credit = await this.readGradeCredit(task, signal); signal?.throwIfAborted();
       if (task.status !== 'running' || this.finishingTask) return;
       if (task.recoveries !== recoveryCount) { this.nextGradeReadAt = this.now(); return; }
       this.acceptCredit(task, credit);
-      if (this.gradeUnchangedMs >= this.gradeStallMs) throw new Error('综合成绩多次核对仍未增长，平台可能延迟更新，请核对必修学习时长后继续。');
-      if (credit && studyTimeGoalReached(task)) await this.finish(task);
+      if (task.mode !== 'session' && this.gradeUnchangedMs >= this.gradeStallMs) throw new Error('综合成绩多次核对仍未增长，平台可能延迟更新，请核对必修学习时长后继续。');
+      if (task.mode !== 'session' && credit && studyTimeGoalReached(task)) await this.finish(task);
       else await this.persist();
     }).catch(error => this.reviewTask(task, error, signal)).finally(() => { this.gradeCheckPending = null; });
   }
@@ -270,8 +295,9 @@ export class StudyTimeController {
     }
     if (sample.gap && !hadNotice && !recovered) this.storage.log(task, '检测到休眠、时钟变化或较长响应中断，该段时间未计入驻留。', 'warning');
     let credit = null;
-    if (task.creditSource === 'grades' && task.mode !== 'session') this.checkGrades(task, report, signal);
-    else credit = await this.taskCredit(task, report, signal);
+    if (usesGradeCredit(task, report)) this.checkGrades(task, signal);
+    // An in-flight grade read can still establish the first baseline.
+    else if (!this.gradeCheckPending) credit = this.readPageCredit(report);
     signal?.throwIfAborted();
     if (task.status !== 'running' || this.finishingTask) return;
     this.acceptCredit(task, credit);
@@ -297,7 +323,15 @@ export class StudyTimeController {
     this.captureDwell(task);
     this.finishingTask = task.id;
     try {
-      await this.browser.stop(); if (task.status !== 'running') return; task.status = 'completed';
+      await this.browser.stop();
+      if (task.status !== 'running') return;
+      if (task.mode === 'session' && this.gradeCheckPending) {
+        this.controller?.abort();
+        await this.gradeCheckPending;
+        if (task.status !== 'running') return;
+        this.creditNote(task, '');
+      }
+      task.status = 'completed';
       this.storage.log(task, task.mode === 'session' ? '本次驻留目标已达到，已退出学习页面。平台实际记录时长请在 U校园核对。' : '平台显示的学习时长已达到目标，已退出学习页面。');
       await this.persist();
     } finally { this.finishingTask = ''; }

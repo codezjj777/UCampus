@@ -44,5 +44,23 @@ export async function courseProgressBrowserCases(t,context,root){
       await dashboard.waitForFunction(()=>document.querySelector('#course-grid .course-progress .progress-label strong')?.textContent==='100%');
       assert.equal(requests.filter(path=>path==='/api/sync').length,1);assert.equal(requests.includes('/api/tasks'),false);assert.equal(store.data.courses[0].status,'completed');assert.equal(task.status,'completed');
     });
+    await t.test('a delayed start response cannot lock controls after a partial task has already finished',async()=>{
+      const course=store.data.courses[0],task={id:'quick-partial',courseId:course.id,courseTitle:course.title,status:'waiting',logs:[],manualItems:[],answered:0,pages:0};
+      await dashboard.route('**/api/units',route=>route.fulfill({json:{courseId:course.id,activeUnitId:'unit1',units:[{id:'unit1',label:'Unit 1'}],summary:{required:11,completed:9,pending:2},entries:[]}}));
+      await dashboard.route('**/api/tasks',async route=>{
+        store.data.tasks=[{...task,status:'partial',manualItems:['Vocabulary','Words and expressions']}];store.changed({persist:false});
+        await dashboard.waitForFunction(()=>document.querySelector('.manual-items')?.textContent.includes('Words and expressions'));
+        await route.fulfill({json:{task}});
+      });
+      await dashboard.locator('.nav-item[data-view="tasks"]').click();
+      await dashboard.locator('#load-units').click();
+      await dashboard.locator('#start-task').click();
+      await dashboard.waitForFunction(()=>!document.querySelector('#start-task').disabled&&document.querySelector('#task-status-label').textContent==='有待手动项目');
+      store.syncing=true;store.changed({persist:false});
+      await dashboard.waitForFunction(()=>document.querySelector('#start-task').disabled&&document.querySelector('#task-hint').textContent.includes('正在同步'));
+      assert.equal(await dashboard.locator('#task-course').isEnabled(),true);
+      store.syncing=false;store.changed({persist:false});
+      await dashboard.waitForFunction(()=>!document.querySelector('#load-units').disabled&&!document.querySelector('#start-task').disabled);
+    });
   }finally{await dashboard?.close();await coursePage.close();await server?.shutdown();await store.flush();}
 }

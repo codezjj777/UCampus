@@ -64,6 +64,19 @@ export function inspectLessonBlockerFromDOM({selector='',element=null,childPoint
     return [wrapper,...masks];
   };
   if(mask&&!closedPortalNodes().includes(mask))return {kind:'blocked',point,text:clean(mask).slice(0,180)};
+  // A background tab can stay on the transparent first frame of antZoomIn.
+  // Let Ant finish that entrance and re-test the actual button before clicking.
+  for(const dialog of wrapper.querySelectorAll('.ant-modal.ant-zoom-appear,.ant-modal.ant-zoom-enter')){
+    const style=getComputedStyle(dialog);
+    if(style.opacity!=='0'&&style.pointerEvents!=='none')continue;
+    if(dialog.closest('[hidden],[inert],[aria-hidden=true]')||!dialog.getClientRects().length)continue;
+    if(!/本单元学习时间/.test(dialog.textContent)||!/是否必修/.test(dialog.textContent))continue;
+    if(![...dialog.querySelectorAll('button,a,[role=button],input[type=button]')].some(button=>(button.textContent||button.value||'').replace(/\s+/g,'')==='我知道了'))continue;
+    for(const animation of dialog.getAnimations?.()||[]){
+      if(animation.animationName==='antZoomIn'&&['running','paused'].includes(animation.playState)&&Number.isFinite(animation.effect?.getComputedTiming().endTime))animation.finish();
+    }
+    return {kind:'opening-study-notice',point};
+  }
   if(canRelease(wrapper)){
     let token=wrapper.getAttribute('data-ustudy-closed-modal');if(!token){token=crypto.randomUUID();wrapper.setAttribute('data-ustudy-closed-modal',token);}
     if(repairToken&&repairToken===token){
@@ -149,7 +162,7 @@ async function probe(frame,selector){
   }finally{await element?.dispose().catch(()=>{});}
 }
 
-const labelFor=kind=>({submit:'提交',next:'下一题',notice:'学习时间提示',revise:'返回修改',finish:'继续学习',publish:'发布',roleplay:'分角色练习',answer:'填写答案',player:'播放器',seek:'拖动进度条',play:'播放',pause:'暂停'}[kind]||'操作');
+const labelFor=kind=>({submit:'提交',next:'下一题',nextWord:'下一个',notice:'学习时间提示',revise:'返回修改',finish:'继续学习',publish:'发布',roleplay:'分角色练习',answer:'填写答案',player:'播放器',seek:'拖动进度条',play:'播放',pause:'暂停',startRecording:'开始录音',stopRecording:'结束录音'}[kind]||'操作');
 const blocked=(kind,report)=>{
   const details={'closing-dialog':'弹窗的关闭动画尚未结束','closed-modal':'已关闭弹窗的遮罩仍在拦截操作',outside:'作答控件当前位于可操作区域之外',missing:'当前作答控件已变化或消失','no-hit':'页面尚未返回控件位置的命中元素'};
   const detail=report?.text||details[report?.kind]||'',geometry=['outside','missing','no-hit'].includes(report?.kind);
@@ -179,6 +192,7 @@ async function runLessonAction(engine,frame,kind,selector,{signal,checkpoint,bef
       else await locator.scrollIntoViewIfNeeded({timeout:3000});
     }catch{await check();throw new LessonActionBlockedError(`无法定位当前「${labelFor(kind)}」按钮，已保留答案，请核对页面后点击「继续核对」。`);}
     const report=await probe(frame,found);lastReport=report;
+    if(report.kind==='opening-study-notice'){await sleep(150,undefined,{signal});continue;}
     if(report.kind==='closing-dialog'){
       await report.frame.evaluate(finishStudyNoticeCloseFromDOM,{});
       // The leave-start phase can precede any Web Animation. Let the framework

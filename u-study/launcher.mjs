@@ -90,7 +90,7 @@ export async function main(args=process.argv.slice(2),{startService=startBackgro
   console.log(`U Study v${ready.version} 已就绪：${url}\n服务在后台运行，关闭此窗口不会中断工作台。\n需要退出时，双击「停止 U Study.cmd」。`);
   if(!args.includes('--no-open'))await openDashboard(url,accessToken);
   if(args.includes('--all')){
-    console.log('正在检查并打开 U校园专用窗口…');
+    console.log('正在检查并打开所选平台的学习窗口…');
     const result=await openStudyWindow(url,{accessToken});console.log(result.message);return result;
   }
 }

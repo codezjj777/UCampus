@@ -1,6 +1,7 @@
 import {readFile,writeFile,mkdir,mkdtemp,copyFile,readdir,lstat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {createServer} from 'node:net';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {releaseFiles} from './release-files.mjs';
@@ -110,6 +111,34 @@ const checksums=new Map(entries.map(entry=>[entry.path,entry.sha256]));
 for(const file of files){
   const digest=createHash('sha256').update(await readFile(path.join(bundle,file))).digest('hex');
   if(checksums.get(label+'/'+file)!==digest)throw new Error('ZIP 内容校验失败：'+file);
+}
+// Test the exact ZIP after extraction, not just the staging source.
+const smokeRoot=path.join(staging,'启动验收 中文路径');
+await mkdir(smokeRoot);
+powershell('Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:USTUDY_ARCHIVE,$env:USTUDY_EXTRACT)',{
+  USTUDY_ARCHIVE:temporaryZip,USTUDY_EXTRACT:smokeRoot
+});
+const smokeBundle=path.join(smokeRoot,label),smokeApp=path.join(smokeBundle,'u-study');
+const smokeNode=path.join(smokeBundle,'runtime','node.exe');
+const probe=createServer();
+await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen(0,'127.0.0.1',resolve);});
+const smokePort=probe.address().port;
+await new Promise((resolve,reject)=>probe.close(error=>error?reject(error):resolve()));
+const smokeEnv={...process.env,PORT:String(smokePort)};
+for(const key of Object.keys(smokeEnv))if(key.toUpperCase()==='USTUDY_API_KEY')delete smokeEnv[key];
+const runLauncher=(...args)=>execFileSync(smokeNode,['launcher.mjs',...args],{
+  cwd:smokeApp,env:smokeEnv,windowsHide:true,stdio:'inherit',timeout:90000
+});
+console.log('验证最终 ZIP 的首次启动、凭据回读、安全停止及重新启动…');
+try{
+  runLauncher('--no-open');
+  runLauncher('--stop');
+  runLauncher('--no-open');
+  runLauncher('--stop');
+}catch(error){
+  // Only the authenticated launcher may stop the service; never kill by image name.
+  try{runLauncher('--stop');}catch{}
+  throw error;
 }
 await copyFile(temporaryZip,zip);
 const sha256=createHash('sha256').update(await readFile(zip)).digest('hex');

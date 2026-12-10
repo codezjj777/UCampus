@@ -22,13 +22,30 @@ export async function publishLocalAccess(directory,port,instanceId,token){
   await writePrivateFile(accessFile(directory,port),content);
 }
 
+function accessError(code,detail){
+  return Object.assign(new Error(`无法验证本地服务 [${code}]：${detail} 请使用启动后台的系统账号，从同一个 U Study 目录启动或停止。`),{code});
+}
+
 export async function readLocalAccess(directory,port,instanceId){
-  try{
-    const file=JSON.parse(await readFile(accessFile(directory,port),'utf8'));
-    const record=process.platform==='win32'?JSON.parse(await unprotectForCurrentUser(file.protected,purpose)):file;
-    if(typeof instanceId==='string'&&record.instanceId===instanceId&&typeof record.token==='string'&&tokenPattern.test(record.token))return record.token;
-  }catch{}
-  throw new Error('无法验证本地服务。请使用启动后台的系统账号，从同一个 U Study 目录启动或停止。');
+  let raw,file,record;
+  try{raw=await readFile(accessFile(directory,port),'utf8');}
+  catch(error){
+    if(error.code==='ENOENT')throw accessError('LOCAL_ACCESS_MISSING',`端口 ${port} 上已有后台，但当前目录缺少本地凭据。请从原目录安全退出旧后台，或保存工作后重启电脑再从完整解压的目录启动。`);
+    throw accessError('LOCAL_ACCESS_READ','无法读取本地凭据，请检查目录权限。');
+  }
+  try{file=JSON.parse(raw);}
+  catch{throw accessError('LOCAL_ACCESS_FORMAT','本地凭据文件格式无效。');}
+  if(process.platform==='win32'){
+    if(typeof file?.protected!=='string'||!file.protected)throw accessError('LOCAL_ACCESS_FORMAT','本地加密凭据格式无效。');
+    let decrypted;
+    try{decrypted=await unprotectForCurrentUser(file.protected,purpose);}
+    catch{throw accessError('LOCAL_ACCESS_DPAPI','Windows 当前用户无法解密本地凭据，请确认未更换 Windows 账号，并检查系统密钥保护。');}
+    try{record=JSON.parse(decrypted);}
+    catch{throw accessError('LOCAL_ACCESS_FORMAT','解密后的本地凭据格式无效。');}
+  }else record=file;
+  if(typeof instanceId!=='string'||record?.instanceId!==instanceId)throw accessError('LOCAL_ACCESS_INSTANCE','本地凭据与正在运行的后台实例不一致，可能是旧版后台或不同解压目录。');
+  if(typeof record?.token!=='string'||!tokenPattern.test(record.token))throw accessError('LOCAL_ACCESS_FORMAT','本地访问令牌格式无效。');
+  return record.token;
 }
 
 export function dashboardURL(base,token){return `${base}/#access=${token}`;}
